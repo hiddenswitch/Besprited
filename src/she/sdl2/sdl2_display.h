@@ -8,6 +8,9 @@
 #pragma once
 
 #include "she/display.h"
+#ifdef __EMSCRIPTEN__
+#include "gfx/region.h"
+#endif
 
 #if (defined(_WIN32) || defined(__linux__)) && !defined(ANDROID)
 #include <EasyTab/easytab.h>
@@ -62,6 +65,9 @@ public:
   void* nativeHandle() override;
 
   void present() override;
+#ifdef __EMSCRIPTEN__
+  void requestRepaint() { m_repaintRequested = true; }
+#endif
   SDL_Renderer* renderer() { return m_renderer; }
 
   static inline bool gpu{};
@@ -79,6 +85,10 @@ private:
   int m_restoredHeight;
   bool m_isFullscreen = false;
   bool m_dirty = true;
+#ifdef __EMSCRIPTEN__
+  gfx::Region m_dirtyRegion;
+  bool m_repaintRequested = false;
+#endif
 };
 
 extern SDL2Display* unique_display;

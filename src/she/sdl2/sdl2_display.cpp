@@ -246,6 +246,9 @@ void SDL2Display::recreateSurface()
     m_doublebuffer->dispose();
   }
   m_doublebuffer = newSurface;
+#ifdef __EMSCRIPTEN__
+  m_dirtyRegion = gfx::Rect(0, 0, newSurface->width(), newSurface->height());
+#endif
 #endif
 }
 
@@ -256,13 +259,33 @@ Surface* SDL2Display::getSurface()
 
 void SDL2Display::present()
 {
-  if (!m_dirty || !she::instance()->isGfxThread() || !m_surface)
+  if (!she::instance()->isGfxThread() || !m_surface)
+    return;
+#ifdef __EMSCRIPTEN__
+  if (m_repaintRequested)
+  {
+    m_dirty = true;
+    m_dirtyRegion = gfx::Rect(0, 0, m_doublebuffer->width(), m_doublebuffer->height());
+    m_repaintRequested = false;
+  }
+#endif
+  if (!m_dirty)
     return;
   m_dirty = false;
 
   if (m_renderer)
   {
-#ifdef EMSCRIPTEN
+#ifdef __EMSCRIPTEN__
+    SDL_Texture* texture = nullptr;
+    for (const auto& rect : m_dirtyRegion)
+    {
+      const SDL_Rect dirty{rect.x, rect.y, rect.w, rect.h};
+      texture = static_cast<SDL2Surface*>(m_doublebuffer)->getTexture(&dirty);
+    }
+    m_dirtyRegion.clear();
+    if (!texture)
+      return;
+#elif defined(EMSCRIPTEN)
     auto texture = static_cast<SDL2Surface*>(m_doublebuffer)->getTexture(nullptr);
 #else
     const SDL_Rect empty{.x = 0, .y = 0, .w = 0, .h = 0};
@@ -282,6 +305,9 @@ void SDL2Display::flip(const gfx::Rect& bounds)
   {
     const SDL_Rect rect{.x = bounds.x, .y = bounds.y, .w = bounds.w, .h = bounds.h};
     SDL_Rect dst{.x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h};
+#ifdef __EMSCRIPTEN__
+    m_dirtyRegion |= gfx::Region(bounds.createIntersection(gfx::Rect(0, 0, m_doublebuffer->width(), m_doublebuffer->height())));
+#endif
     SDL_BlitScaled(static_cast<SDL_Surface*>(m_surface->nativeHandle()), &rect,
                    static_cast<SDL_Surface*>(m_doublebuffer->nativeHandle()), &dst);
     return;

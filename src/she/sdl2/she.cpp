@@ -270,12 +270,26 @@ EM_JS(void, setup_touch_and_typing, (), {
   const types = {pointerdown : 0, pointermove : 1, pointerup : 2, pointercancel : 3};
   const listener = event =>
   {
+    const moves = event.type == 'pointermove' ? event.getCoalescedEvents?.() : null;
     if (event.pointerType == 'mouse')
-      return mouse(0, 0);
-    event.preventDefault(); // and the browser makes no mouse events of its own from it
+    {
+      mouse(0, 0);
+      // SDL receives the final compatibility mousemove from the browser.
+      // Replay any earlier hardware samples in the same SDL input stream.
+      if (event.buttons && moves?.length > 1)
+        for (const sample of moves.slice(0, -1))
+          canvas.dispatchEvent(new MouseEvent('mousemove', {
+            bubbles: true, view: window, buttons: event.buttons,
+            clientX: sample.clientX, clientY: sample.clientY,
+            ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey, metaKey: event.metaKey
+          }));
+      return;
+    }
+    event.preventDefault();
     const r = canvas.getBoundingClientRect();
-    touch(types[event.type], event.pointerId, event.pointerType == 'pen' ? 1 : 0, event.clientX - r.left,
-          event.clientY - r.top, event.pressure);
+    for (const sample of (moves?.length ? moves : [event]))
+      touch(types[event.type], event.pointerId, event.pointerType == 'pen' ? 1 : 0, sample.clientX - r.left,
+            sample.clientY - r.top, sample.pressure);
   };
   for (const type in types)
     canvas.addEventListener(type, listener);
@@ -465,7 +479,7 @@ enum
 };
 constexpr double kTapMs = 300;       // a tap is shorter than this...
 constexpr double kTapPx = 12;        // ...and moves less than this (CSS pixels)
-constexpr double kHoldMs = 120;      // a lone finger draws only once it has been down this long
+constexpr double kFingerDragPx = 3;  // separate a tap from a deliberate single-finger stroke
 constexpr double kDoubleTapMs = 300; // two taps this close are a double click
 
 struct Finger
@@ -482,6 +496,7 @@ struct Gesture
   double t0, x0, y0, lx, ly; // when and where it started; where the first finger is now
   int max = 1;               // the most fingers down at once
   bool moved = false, drawing = false, drew = false, done = false;
+  std::vector<Finger> initialMoves;
   enum
   {
     Undecided,
@@ -576,7 +591,9 @@ void startDrawing()
   g->drawing = g->drew = true;
   post(she::Event::MouseMove, g->x0, g->y0);
   post(she::Event::MouseDown, g->x0, g->y0, she::PointerType::Mouse, 1, she::Event::LeftButton);
-  post(she::Event::MouseMove, g->lx, g->ly);
+  for (const auto& point : g->initialMoves)
+    post(she::Event::MouseMove, point.x, point.y, she::PointerType::Mouse, 1);
+  g->initialMoves.clear();
 }
 
 void stopDrawing()
@@ -701,8 +718,13 @@ void onFinger(int type, int id, double x, double y)
         g->moved = true;
       if (g->drawing)
         post(she::Event::MouseMove, x, y, she::PointerType::Mouse, 1);
-      else if (!stylusSeen && g->moved && now - g->t0 >= kHoldMs)
-        startDrawing();
+      else if (!stylusSeen)
+      {
+        if (g->initialMoves.empty() || x != g->initialMoves.back().x || y != g->initialMoves.back().y)
+          g->initialMoves.push_back({x, y});
+        if (std::hypot(x - g->x0, y - g->y0) >= kFingerDragPx)
+          startDrawing();
+      }
     }
     else if (fingers.size() >= 2)
     {
@@ -895,15 +917,17 @@ public:
   {
     for (auto& entry : sdl::windowIdToDisplay)
     {
+#ifdef __EMSCRIPTEN__
+      entry.second->requestRepaint();
+#else
       entry.second->flip({0, 0, entry.second->width(), entry.second->height()});
       entry.second->present();
+#endif
     }
   }
 
   void refresh()
   {
-    if (!m_events.empty())
-      return;
     Event event;
     while (true)
     {
@@ -1039,31 +1063,11 @@ public:
           m_events.push(ev);
         }
 
-        // Drain excess SDL_MOUSEMOTION and SDL_FINGERMOTION events, keeping
-        // only the most recent
-        {
-          SDL_Event nextEvent;
-          while (SDL_PeepEvents(&nextEvent, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEMOTION) > 0)
-          {
-            sdlEvent = nextEvent;
-          }
-          while (SDL_PeepEvents(&nextEvent, 1, SDL_GETEVENT, SDL_FINGERMOTION, SDL_FINGERMOTION) > 0)
-          {
-            penPressure = std::max(nextEvent.tfinger.pressure, 0.0001f);
-          }
-        }
-
+        // Preserve event order, especially queued motion on opposite sides of
+        // a button transition. The UI can coalesce consecutive hover events.
         event.setType(Event::MouseMove);
         event.setModifiers(getSheModifiers());
         event.setPosition({sdlEvent.motion.x / unique_display->scale(), sdlEvent.motion.y / unique_display->scale()});
-
-        {
-          const int hasFingerEvent = SDL_PeepEvents(&sdlEvent, 1, SDL_PEEKEVENT, SDL_FINGERMOTION, SDL_FINGERMOTION);
-          if (hasFingerEvent)
-          {
-            penPressure = std::max<>(sdlEvent.tfinger.pressure, 0.0001f);
-          }
-        }
 
         event.setPressure(penPressure);
         event.setPointerType(pointerType);
@@ -1263,6 +1267,7 @@ public:
   {
     shutdown = true;
     sleeping = false;
+    sleeping.notify_one();
     if (mainThread.joinable())
       mainThread.join();
     IMG_Quit();
@@ -1271,7 +1276,7 @@ public:
   }
 
   SDL2Clipboard m_clipboard;
-  bool shutdown{false};
+  std::atomic<bool> shutdown{false};
   std::thread mainThread;
   std::thread::id mainThreadId;
   std::thread::id gfxThreadId;
@@ -1321,11 +1326,8 @@ public:
     else if (isMainThread())
     {
       sleeping = true;
-      while (sleeping)
-      {
-        using namespace std::chrono_literals;
-        std::this_thread::sleep_for(10ms);
-      }
+      if (!shutdown)
+        sleeping.wait(true);
     }
   }
 
@@ -1417,7 +1419,7 @@ public:
     return 0;
   }
 
-  void refresh()
+  void refresh(bool presentFrame = true)
   {
     if (!sleeping)
     {
@@ -1425,8 +1427,8 @@ public:
       return;
     }
 #ifdef __EMSCRIPTEN__
-    auto width = get_canvas_width();
-    auto height = get_canvas_height();
+    auto width = presentFrame ? get_canvas_width() : oldWidth;
+    auto height = presentFrame ? get_canvas_height() : oldHeight;
     if (width && height && (oldWidth != width || oldHeight != height) && !sdl::windowIdToDisplay.empty())
     {
       oldWidth = width;
@@ -1445,19 +1447,16 @@ public:
       }
     }
 #endif
-    int frames = 5;
-    do
-    {
-      for (auto& fn : gfxQueue)
-      {
-        fn();
-      }
-      gfxQueue.clear();
-      sleeping = false;
+    for (auto& fn : gfxQueue)
+      fn();
+    gfxQueue.clear();
+    if (presentFrame)
       for (auto& entry : sdl::windowIdToDisplay)
         entry.second->present();
-      static_cast<SDL2EventQueue*>(EventQueue::instance())->refresh();
-    } while (sleeping && --frames);
+    static_cast<SDL2EventQueue*>(EventQueue::instance())->refresh();
+    // The worker owns the drawing buffers until the next handoff.
+    sleeping = false;
+    sleeping.notify_one();
   }
 
   void activateApp() override
@@ -1623,6 +1622,14 @@ void clear_keyboard_buffer()
 {
   keybuffer.clear();
 }
+
+#ifdef __EMSCRIPTEN__
+extern "C" EMSCRIPTEN_KEEPALIVE void pumpBrowserInput()
+{
+  if (g_instance && !sdl::windowIdToDisplay.empty())
+    static_cast<SDL2System*>(g_instance)->refresh(false);
+}
+#endif
 
 } // namespace she
 

@@ -594,7 +594,7 @@ SDL_Texture* SDL2Surface::getTexture(const SDL_Rect* rect)
     m_textureGen = textureGen;
     auto renderer = she::unique_display->renderer();
     m_texture = SDL_CreateTexture(renderer, m_bmp->format->format, SDL_TEXTUREACCESS_STREAMING, width(), height());
-    SDL_UpdateTexture(m_texture, nullptr, pixels, m_bmp->pitch);
+    SDL_UpdateTexture(m_texture, nullptr, m_bmp->pixels, m_bmp->pitch);
   }
   else
   {
