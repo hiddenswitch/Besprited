@@ -264,14 +264,21 @@ include_directories(${DELTA_DIR})
 set(PLATFORM_LIBS)
 
 # SDL2 backend (deprecated fallback)
-if(USE_SDL2_BACKEND)
+if(USE_SDL2_BACKEND AND NOT GEN_ONLY)
   add_definitions(-DUSE_SDL2_BACKEND)
 
+  if(EMSCRIPTEN)
+    find_package(SDL2 CONFIG REQUIRED)
+    find_package(SDL2_image CONFIG REQUIRED)
+    set(SDL2_LIBRARIES SDL2::SDL2-static)
+    set(SDL2_IMAGE_LIBRARIES SDL2_image::SDL2_image-static)
+  else()
   find_package(SDL2 REQUIRED)
   include_directories(${SDL2_INCLUDE_DIRS})
   find_package(SDL2_IMAGE REQUIRED)
   include_directories(${SDL2_IMAGE_INCLUDE_DIRS})
-elseif(USE_SDL3_BACKEND)
+  endif()
+elseif(USE_SDL3_BACKEND AND NOT GEN_ONLY)
   add_definitions(-DUSE_SDL3_BACKEND)
 
   # SDL3 ships proper CMake config packages (imported SDL3::SDL3 and
@@ -285,7 +292,7 @@ endif()
 
 # -- Unix --
 
-if(UNIX AND NOT APPLE AND NOT BEOS AND NOT GEN_ONLY)
+if(UNIX AND NOT APPLE AND NOT BEOS AND NOT GEN_ONLY AND NOT EMSCRIPTEN)
   # Pthreads
   find_package(Threads REQUIRED)
   list(APPEND PLATFORM_LIBS m ${CMAKE_THREAD_LIBS_INIT})

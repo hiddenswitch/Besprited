@@ -306,7 +306,7 @@ EM_JS(void, setup_touch_and_typing, (), {
   };
   typing.addEventListener('focus', reset);
   typing.addEventListener(
-      'input', event = > {
+      'input', event => {
         if (event.inputType && event.inputType.startsWith('delete'))
         {
           key(1, 8, 0, 0, 0);
@@ -322,7 +322,7 @@ EM_JS(void, setup_touch_and_typing, (), {
   const named = [ 9, 13, 27, 35, 36, 37, 38, 39, 40, 46 ];
   for (const type of['keydown', 'keyup'])
     typing.addEventListener(
-        type, event = > {
+        type, event => {
           event.stopPropagation(); // SDL only sees keys typed elsewhere
           const shortcut = event.ctrlKey || event.metaKey || event.altKey;
           if (!named.includes(event.keyCode) && !(shortcut && event.keyCode >= 48 && event.keyCode <= 90))
@@ -331,7 +331,7 @@ EM_JS(void, setup_touch_and_typing, (), {
           key(type == 'keydown' ? 1 : 0, event.keyCode, event.ctrlKey || event.metaKey ? 1 : 0, event.shiftKey ? 1 : 0,
               event.altKey ? 1 : 0);
         });
-  typing.addEventListener('keypress', event = > event.stopPropagation());
+  typing.addEventListener('keypress', event => event.stopPropagation());
 
   // Tablets open their keyboard only for a focus made during a tap, so a tap inside the focused
   // text box (set_input_rect says where it is) brings it up.
@@ -345,7 +345,7 @@ EM_JS(void, setup_touch_and_typing, (), {
       // Focus often goes straight from one text box to another (a dialog opening), and a
       // keyboard put away then would not come back without a tap. Only put it away when no
       // other text box takes the focus.
-      putAway = setTimeout(() = >
+      putAway = setTimeout(() =>
                                 {
                                   if (!textRect && document.activeElement == typing)
                                     typing.blur();
@@ -360,7 +360,7 @@ EM_JS(void, setup_touch_and_typing, (), {
   };
   for (const type of['touchstart', 'touchmove', 'touchend', 'touchcancel'])
     canvas.addEventListener(type,
-                            event = >
+                            event =>
                                     {
                                       event.preventDefault(); // no mouse events or double-tap zoom from the browser
                                       const t = event.changedTouches[0];
@@ -380,8 +380,8 @@ EM_JS(void, setup_touch_and_typing, (), {
   if (button)
   {
     let wasUp = false;
-    button.addEventListener('pointerdown', () = > { wasUp = document.activeElement == typing; });
-    button.addEventListener('click', () = > wasUp ? typing.blur() : typing.focus());
+    button.addEventListener('pointerdown', () => { wasUp = document.activeElement == typing; });
+    button.addEventListener('click', () => wasUp ? typing.blur() : typing.focus());
   }
 });
 static int oldWidth, oldHeight;
@@ -1390,6 +1390,7 @@ public:
                        static_cast<SDL2EventQueue*>(EventQueue::instance())->queueEvent(event);
                      });
 
+    EM_ASM({ Module.projectFileReady?.(); });
     emscripten_set_main_loop(
         []
         {
