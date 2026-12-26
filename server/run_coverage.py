@@ -70,6 +70,7 @@ def main():
             ("test_indexed.py", [worker]),
             ("test_structure.py", [worker]),
             ("test_inspection.py", [worker]),
+            ("test_aseprite_compat.py", [worker]),
             ("test_documents.py", [worker, fixtures["a"]]),
             ("test_protocol.py", [worker, fixtures["b"]]),
             ("test_recovery.py", [worker, fixtures["c"]]),

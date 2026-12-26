@@ -175,6 +175,8 @@ target_compile_definitions(new_palette_format_tests PRIVATE
 find_tests(render   ${MODULE_TEST_LIBS})
 find_tests(ui       ${MODULE_TEST_LIBS})
 find_tests(app/file  ${MODULE_TEST_LIBS})
+target_compile_definitions(ase_ecosystem_compat_tests PRIVATE
+  "BESPRITED_ASEPRITE_FIXTURE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/app/file/fixtures/aseprite\"")
 find_tests(app/crash ${MODULE_TEST_LIBS})
 find_tests(app       ${MODULE_TEST_LIBS})
 

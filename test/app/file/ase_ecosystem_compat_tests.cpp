@@ -693,3 +693,256 @@ TEST(AseEcosystemCompat, LinkedCelsTagsAndSlicesSurviveSharedDocumentEngineEdits
   reloaded.close();
   std::remove(path.c_str());
 }
+
+#ifdef BESPRITED_ASEPRITE_FIXTURE_DIR
+namespace
+{
+ImageRef renderFrameRgba(const Sprite* sprite, frame_t frame)
+{
+  ImageRef out(Image::create(IMAGE_RGB, sprite->width(), sprite->height()));
+  out->clear(0);
+  render::Render().renderSprite(out.get(), sprite, frame);
+  return out;
+}
+} // namespace
+
+// 4. All 16 non-tilemap official MIT-licensed Aseprite test suite fixtures load strictly
+// (rejectLossyImport=true), save strictly spec-compliant .aseprite files, and round-trip
+// with 0 pixel diffs across every frame, layer, tag, slice, and transparent index.
+TEST(AseEcosystemCompat, OfficialAsepriteCorpusStrictRoundTripAndBinarySpecConformance)
+{
+  ensureAppInitialized();
+  const std::filesystem::path fixtureDir(BESPRITED_ASEPRITE_FIXTURE_DIR);
+  const std::vector<std::string> strictFixtures = {
+      "1empty3.aseprite",
+      "2f-index-3x3.aseprite",
+      "4f-index-4x4.aseprite",
+      "abcd.aseprite",
+      "bg-index-3.aseprite",
+      "cut_paste.aseprite",
+      "groups2.aseprite",
+      "groups3abc.aseprite",
+      "link.aseprite",
+      "point2frames.aseprite",
+      "point4frames.aseprite",
+      "slices-moving.aseprite",
+      "slices.aseprite",
+      "tags3.aseprite",
+      "tags3x123reps.aseprite",
+      "z-order.aseprite",
+  };
+
+  for (const auto& name : strictFixtures)
+  {
+    const auto srcPath = (fixtureDir / name).string();
+    ASSERT_TRUE(std::filesystem::exists(srcPath)) << "Missing vendored Aseprite fixture: " << srcPath;
+    const std::string outPath = makeTempPath("corpus-rt-" + name);
+    std::remove(outPath.c_str());
+
+    TestContextT<app::Context> ctx;
+    ScopedDocument doc(app::load_document(&ctx, srcPath.c_str(), true));
+    ASSERT_NE(nullptr, doc) << "Strict loader failed on official Aseprite fixture: " << name;
+
+    Sprite* orig = doc->sprite();
+    const int frameCount = orig->totalFrames();
+    const int layerCount = int(orig->countLayers());
+    const size_t tagCount = orig->frameTags().size();
+    const size_t sliceCount = orig->slices().size();
+    const color_t transColor = orig->transparentColor();
+    const PixelFormat pixFmt = orig->pixelFormat();
+
+    std::vector<ImageRef> beforeFrames;
+    beforeFrames.reserve(size_t(frameCount));
+    for (int f = 0; f < frameCount; ++f)
+      beforeFrames.push_back(renderFrameRgba(orig, f));
+
+    doc->setFilename(outPath);
+    ASSERT_EQ(0, app::save_document(&ctx, doc.get())) << "Failed saving " << name;
+    doc.close();
+
+    // Independent binary spec validation of the written .aseprite bytes
+    const auto savedBytes = readAllBytes(outPath);
+    const auto rep = validateAsepriteBinarySpec(savedBytes);
+    EXPECT_EQ(uint16_t(frameCount), rep.frames) << name;
+    EXPECT_EQ(size_t(layerCount), rep.layers.size()) << name;
+    EXPECT_EQ(tagCount, rep.tags.size()) << name;
+    EXPECT_EQ(sliceCount, rep.slices.size()) << name;
+
+    // Reload saved .aseprite and compare every frame pixel-for-pixel
+    TestContextT<app::Context> rctx;
+    ScopedDocument reloaded(app::load_document(&rctx, outPath.c_str(), true));
+    ASSERT_NE(nullptr, reloaded) << "Reload failed on " << name;
+    Sprite* after = reloaded->sprite();
+    EXPECT_EQ(pixFmt, after->pixelFormat()) << name;
+    EXPECT_EQ(transColor, after->transparentColor()) << name;
+    EXPECT_EQ(frameCount, after->totalFrames()) << name;
+    EXPECT_EQ(layerCount, int(after->countLayers())) << name;
+    EXPECT_EQ(tagCount, after->frameTags().size()) << name;
+    EXPECT_EQ(sliceCount, after->slices().size()) << name;
+    for (int f = 0; f < frameCount; ++f)
+    {
+      EXPECT_EQ(0, count_diff_between_images(beforeFrames[size_t(f)].get(), renderFrameRgba(after, f).get()))
+          << "Pixel divergence after round-trip on " << name << " frame " << f;
+    }
+    reloaded.close();
+    std::remove(outPath.c_str());
+  }
+}
+
+// 5. Official Aseprite tilemap/custom-property fixtures are guarded against silent lossy overwrite
+// in strict mode (rejectLossyImport=true) while still loading cleanly for inspection in non-strict mode.
+TEST(AseEcosystemCompat, OfficialAsepriteTilemapFixturesGuardLossyImportAndRenderFallback)
+{
+  ensureAppInitialized();
+  const std::filesystem::path fixtureDir(BESPRITED_ASEPRITE_FIXTURE_DIR);
+  const std::vector<std::string> tilemapFixtures = {
+      "2x2tilemap2x2tile.aseprite",
+      "2x3tilemap-indexed.aseprite",
+      "3x2tilemap-grayscale.aseprite",
+      "file-tests-props.aseprite",
+  };
+
+  for (const auto& name : tilemapFixtures)
+  {
+    const auto srcPath = (fixtureDir / name).string();
+    ASSERT_TRUE(std::filesystem::exists(srcPath)) << "Missing vendored fixture: " << srcPath;
+
+    // Strict mode MUST reject so shared editing never silently destroys tilemaps/extension properties
+    {
+      TestContextT<app::Context> strictCtx;
+      ScopedDocument rejected(app::load_document(&strictCtx, srcPath.c_str(), true));
+      EXPECT_EQ(nullptr, rejected.get()) << "Strict loader should refuse lossy tilemap/props import: " << name;
+    }
+
+    // Non-strict mode MUST load cleanly and produce a valid renderable sprite
+    {
+      TestContextT<app::Context> openCtx;
+      ScopedDocument loaded(app::load_document(&openCtx, srcPath.c_str(), false));
+      ASSERT_NE(nullptr, loaded) << "Non-strict loader failed on " << name;
+      EXPECT_GE(loaded->sprite()->width(), 1);
+      EXPECT_GE(loaded->sprite()->height(), 1);
+      EXPECT_GE(loaded->sprite()->totalFrames(), 1);
+      auto img = renderFrameRgba(loaded->sprite(), 0);
+      ASSERT_NE(nullptr, img.get());
+      loaded.close();
+    }
+  }
+}
+
+// 6. Real editing workflows executed via DocumentEngine on real official Aseprite fixtures
+// (nested groups, moving slices, repeated tags, indexed transparent background, linked cels)
+// produce strictly valid .aseprite files that reload losslessly.
+TEST(AseEcosystemCompat, RealEditingWorkflowsOnOfficialAsepriteFixtures)
+{
+  ensureAppInitialized();
+  const std::filesystem::path fixtureDir(BESPRITED_ASEPRITE_FIXTURE_DIR);
+
+  // Workflow A: groups3abc.aseprite (RGB nested groups) — add a highlight layer inside group "b",
+  // paint a stroke, toggle visibility, undo/redo, save, validate binary spec, and reload.
+  {
+    const auto src = (fixtureDir / "groups3abc.aseprite").string();
+    const auto dst = makeTempPath("workflow-groups3abc.aseprite");
+    std::remove(dst.c_str());
+
+    TestContextT<app::Context> ctx;
+    ScopedDocument doc(app::load_document(&ctx, src.c_str(), true));
+    ASSERT_NE(nullptr, doc);
+    DocumentEngine engine(ctx);
+
+    {
+      std::istringstream op("S1 1 add-layer -1 -1 -1 -1 -1 -1 Highlights");
+      engine.structure(op, true);
+    }
+    engine.paint({0, {{0, "", {{1, 1, rgba(255, 250, 120, 255), false}}}}, false}, true);
+    {
+      std::istringstream hide("S1 2 flags 0 -1 -1 0 -1 -1 ");
+      engine.structure(hide, true);
+      std::istringstream unhide("S1 3 undo 2 -1 -1 -1 -1 -1 ");
+      engine.structure(unhide, true);
+    }
+
+    ImageRef liveFrame = renderFrameRgba(doc->sprite(), 0);
+    doc->setFilename(dst);
+    ASSERT_EQ(0, app::save_document(&ctx, doc.get()));
+    doc.close();
+
+    const auto rep = validateAsepriteBinarySpec(readAllBytes(dst));
+    EXPECT_GE(rep.layers.size(), 10u);
+
+    TestContextT<app::Context> rctx;
+    ScopedDocument reloaded(app::load_document(&rctx, dst.c_str(), true));
+    ASSERT_NE(nullptr, reloaded);
+    EXPECT_EQ(0, count_diff_between_images(liveFrame.get(), renderFrameRgba(reloaded->sprite(), 0).get()));
+    reloaded.close();
+    std::remove(dst.c_str());
+  }
+
+  // Workflow B: bg-index-3.aseprite (Indexed with transparent index = 3) — paint valid palette index,
+  // verify transparent index & palette survive save/reload without corruption.
+  {
+    const auto src = (fixtureDir / "bg-index-3.aseprite").string();
+    const auto dst = makeTempPath("workflow-bg-index-3.aseprite");
+    std::remove(dst.c_str());
+
+    TestContextT<app::Context> ctx;
+    ScopedDocument doc(app::load_document(&ctx, src.c_str(), true));
+    ASSERT_NE(nullptr, doc);
+    ASSERT_EQ(3u, doc->sprite()->transparentColor());
+    DocumentEngine engine(ctx);
+    // Paint index 1 onto foreground layer (index 1)
+    engine.paint({0, {{1, "", {{0, 0, 1, true}}}}, false}, true);
+    ImageRef liveFrame = renderFrameRgba(doc->sprite(), 0);
+
+    doc->setFilename(dst);
+    ASSERT_EQ(0, app::save_document(&ctx, doc.get()));
+    doc.close();
+
+    const auto rep = validateAsepriteBinarySpec(readAllBytes(dst));
+    EXPECT_EQ(8u, rep.depth);
+    EXPECT_EQ(3u, rep.transparentIndex);
+
+    TestContextT<app::Context> rctx;
+    ScopedDocument reloaded(app::load_document(&rctx, dst.c_str(), true));
+    ASSERT_NE(nullptr, reloaded);
+    EXPECT_EQ(3u, reloaded->sprite()->transparentColor());
+    EXPECT_EQ(0, count_diff_between_images(liveFrame.get(), renderFrameRgba(reloaded->sprite(), 0).get()));
+    reloaded.close();
+    std::remove(dst.c_str());
+  }
+
+  // Workflow C: slices-moving.aseprite & tags3x123reps.aseprite — paint edits on top of existing
+  // moving slices and repeated tags, confirming slices & tag metadata stay intact after save.
+  for (const std::string& name : {"slices-moving.aseprite", "tags3x123reps.aseprite"})
+  {
+    const auto src = (fixtureDir / name).string();
+    const auto dst = makeTempPath("workflow-" + name);
+    std::remove(dst.c_str());
+
+    TestContextT<app::Context> ctx;
+    ScopedDocument doc(app::load_document(&ctx, src.c_str(), true));
+    ASSERT_NE(nullptr, doc);
+    const size_t origTags = doc->sprite()->frameTags().size();
+    const size_t origSlices = doc->sprite()->slices().size();
+
+    DocumentEngine engine(ctx);
+    const bool indexed = doc->sprite()->pixelFormat() == IMAGE_INDEXED;
+    engine.paint({0, {{0, "", {{0, 0, indexed ? color_t(1) : rgba(200, 50, 90, 255), indexed}}}}, false}, true);
+
+    ImageRef live0 = renderFrameRgba(doc->sprite(), 0);
+    doc->setFilename(dst);
+    ASSERT_EQ(0, app::save_document(&ctx, doc.get()));
+    doc.close();
+
+    const auto rep = validateAsepriteBinarySpec(readAllBytes(dst));
+    EXPECT_EQ(origTags, rep.tags.size()) << name;
+    EXPECT_EQ(origSlices, rep.slices.size()) << name;
+
+    TestContextT<app::Context> rctx;
+    ScopedDocument reloaded(app::load_document(&rctx, dst.c_str(), true));
+    ASSERT_NE(nullptr, reloaded);
+    EXPECT_EQ(0, count_diff_between_images(live0.get(), renderFrameRgba(reloaded->sprite(), 0).get())) << name;
+    reloaded.close();
+    std::remove(dst.c_str());
+  }
+}
+#endif
