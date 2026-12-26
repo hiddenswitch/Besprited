@@ -241,11 +241,14 @@ no revision. Results contain stdout, base64 RGBA composites before and
 after, optional inline PNG exports and a saveRequested flag. The client
 must issue a revision-checked save when that flag is set.
 
-The drawing subset is implemented in `drawing.lua`. Scripts have no
-host file or module API. A disposable child limits CPU to four seconds,
-wall time to seven seconds and address space to 512 MiB. Keep using OS
-isolation for untrusted tenants. Limits include 64 KiB of source, 4 Mi
-pixels in the cel snapshot and 1.9 MB of encoded edits. Test with
+The drawing runtime executes in-process inside `besprited-document-server`
+using an embedded, sandboxed **Roblox Luau** VM (`src/app/luau_runner.cpp`)
+with zero subprocess spawning or external `liblua` library dependencies.
+Scripts have no host file, OS, debug, or module API, and stdlib tables are
+frozen (`luaL_sandbox`). Hard anti-DoS budgets cap heap memory (32 MiB via
+custom `lua_Alloc`), VM instruction interrupts (2,000,000 ticks), wall time
+(2 seconds), source size (64 KiB), cel snapshots (4 Mi pixels), and encoded
+edits (1.9 MB). Test with
 `python3 server/test_lua.py /absolute/path/to/besprited-document-server`
 and Aseprite on PATH.
 

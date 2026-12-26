@@ -65,7 +65,19 @@ preview:saveAs("preview.png")
 """,
                 params={"hello": "there"},
             )
-            assert v["stdout"] == "Lua 5.4\t32\t32\tthere" and v["revision"] == 1
+            assert v["stdout"] == "Luau\t32\t32\tthere" and v["revision"] == 1
+            # Anti-DoS budgets: infinite loop & memory bomb must fail cleanly without killing worker!
+            for bad_src, needle in [
+                ("while true do end", "budget"),
+                ("local t={}; local s=string.rep('x',65536); for i=1,1000 do t[i]=s..i end", "memory"),
+                ("table.insert = function() end", "readonly"),
+            ]:
+                try:
+                    await call(source=bad_src)
+                except ValueError as e:
+                    assert needle in str(e).lower() or "limit" in str(e).lower(), str(e)
+                else:
+                    raise AssertionError(f"Expected DoS script to fail: {bad_src}")
             assert v["before"] != v["after"] and base64.b64decode(
                 v["exports"][0]
             ).startswith(b"\x89PNG")

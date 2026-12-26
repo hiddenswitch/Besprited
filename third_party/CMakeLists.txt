@@ -24,3 +24,20 @@ add_subdirectory(httplib)
 set(OBSERVABLE_TESTS OFF CACHE BOOL "Compile observable tests")
 add_subdirectory(observable)
 include_directories(observable)
+
+if(NOT GEN_ONLY)
+  include(FetchContent)
+  set(BESPRITED_LUAU_VERSION 0.751)
+  set(LUAU_BUILD_CLI OFF CACHE BOOL "" FORCE)
+  set(LUAU_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(LUAU_BUILD_WEB OFF CACHE BOOL "" FORCE)
+  set(LUAU_WERROR OFF CACHE BOOL "" FORCE)
+  set(LUAU_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(
+    luau
+    GIT_REPOSITORY https://github.com/luau-lang/luau.git
+    GIT_TAG        ${BESPRITED_LUAU_VERSION}
+    GIT_SHALLOW    TRUE
+  )
+  FetchContent_MakeAvailable(luau)
+endif()

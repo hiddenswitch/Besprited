@@ -1024,59 +1024,33 @@ class Document(NativeWorker):
         width, height = self.meta["width"], self.meta["height"]
         if width * height > 4194304:
             raise ValueError("Lua requires a canvas of at most 4 Mi pixels")
-        state = await self.rpc("lua-state")
-        data = {
-            "source": source,
-            "params": params,
-            "meta": self.meta,
-            "state": state,
-            "frame": frame,
-            "layer": layer,
-            "name": self.path.name,
-        }
-        proc = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-I",
-            "-S",
-            "-B",
-            str(Path(__file__).resolve().with_name("lua_runner.py")),
-            env={},
-            cwd=self.state,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+        payload = json.dumps(
+            {
+                "source": source,
+                "params": params,
+                "frame": frame,
+                "layer": layer,
+                "name": self.path.name,
+            },
+            allow_nan=False,
         )
-        try:
-            out, err = await asyncio.wait_for(
-                proc.communicate(json.dumps(data).encode()), 7
-            )
-        except BaseException:
-            if proc.returncode is None:
-                with suppress(ProcessLookupError):
-                    proc.kill()
-            await proc.wait()
-            raise
-        if proc.returncode:
-            raise ValueError(
-                err.decode(errors="replace")[:2048]
-                or "Lua time or memory limit exceeded"
-            )
-        log, save, plan, images = out.decode().split("\n", 3)
-        if len(plan) > 1900000 or not re.fullmatch(r"[A-Za-z0-9 -]*", plan):
-            raise ValueError("Lua command stream invalid or exceeds 1.9 MB")
-        if save == "1" and "export" not in rights:
+        reply = await self.rpc("luau " + payload)
+        plan = reply.get("plan", "")
+        if not isinstance(plan, str) or len(plan) > 1900000 or not re.fullmatch(r"[A-Za-z0-9 -]*", plan):
+            raise ValueError("Luau command stream invalid or exceeds 1.9 MB")
+        save_requested = reply.get("saveRequested") is True
+        if save_requested and "export" not in rights:
             raise ValueError("Export denied")
-        exports = []
-        for image in images.splitlines():
-            w, h, raw = image.split()
-            exports.append(png(int(w), int(h), bytes.fromhex(raw)))
+        exports = [
+            png(int(w), int(h), bytes.fromhex(raw))
+            for w, h, raw in reply.get("exports", [])
+        ]
         before = await self.rpc(f"render-rgba {frame}")
         if authorized and not await authorized():
             raise ValueError("Access revoked")
         result = {
-            "stdout": bytes.fromhex(log).decode(errors="replace"),
-            "saveRequested": save == "1",
+            "stdout": str(reply.get("stdout", "")),
+            "saveRequested": save_requested,
             "exports": exports,
             "width": width,
             "height": height,

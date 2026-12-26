@@ -147,6 +147,8 @@ set(MODULE_TEST_LIBS
   she
   ui-lib
   undo
+  Luau.Compiler
+  Luau.VM
   ${LibArchive_LIBRARY}
   ${TINYXML2_LIBRARY}
   ${JPEG_LIBRARIES}

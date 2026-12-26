@@ -2,7 +2,7 @@
 """Run Besprited/server test & chaos suites with multi-process branch coverage.
 
 Instruments both top-level test runs and spawned child Python processes
-(documents.py, managed.py, lua_runner.py, recover.py) via COVERAGE_PROCESS_START.
+(documents.py, managed.py, recover.py) via COVERAGE_PROCESS_START.
 """
 
 import argparse

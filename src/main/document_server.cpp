@@ -4,7 +4,9 @@
 #include "app/context.h"
 #include "app/document.h"
 #include "app/document_engine.h"
+#include "app/luau_runner.h"
 #include "app/file/file.h"
+#include <JSON.hpp>
 #include "doc/frame_tag.h"
 #include "doc/layer.h"
 #include "doc/site.h"
@@ -35,69 +37,52 @@ class WorkerContext final : public app::Context
   }
 };
 
-static void scriptState(std::ostream& out, doc::Sprite* sprite)
+static void runLuauRpc(std::ostream& out, const doc::Sprite* sprite, std::istream& in)
 {
-  const bool indexed = sprite->pixelFormat() == doc::IMAGE_INDEXED;
-  if (!indexed && sprite->pixelFormat() != doc::IMAGE_RGB)
-    throw std::runtime_error("Scripts require RGB or indexed sprites");
-  out << R"({"durations":[)";
-  for (int f = 0; f < sprite->totalFrames(); ++f)
-    out << (f ? "," : "") << sprite->frameDuration(f);
-  out << R"(],"palettes":[)";
-  for (int f = 0; f < sprite->totalFrames(); ++f)
+  JSON::Value root = JSON::parse(std::move(in));
+  if (!root.isObject())
+    throw std::runtime_error("Expected JSON object for luau request");
+  JSON::Object& q = root.object();
+
+  app::LuauRequest req;
+  if (!q.contains("source") || !q["source"].isString())
+    throw std::runtime_error("Invalid Luau source");
+  req.source = q["source"].string();
+  if (q.contains("name") && q["name"].isString())
+    req.filename = q["name"].string();
+  if (q.contains("frame") && q["frame"].isNumber())
+    req.activeFrame = static_cast<int>(q["frame"]);
+  if (q.contains("layer") && q["layer"].isNumber())
+    req.activeLayer = static_cast<int>(q["layer"]);
+  if (q.contains("params") && q["params"].isObject())
   {
-    auto* pal = sprite->palette(f);
-    if (f && pal == sprite->palette(f - 1))
-      continue;
-    out << (f ? "," : "") << "[" << f;
-    for (int i = 0; i < pal->size(); ++i)
-      out << "," << pal->entry(i);
-    out << "]";
-  }
-  out << R"(],"tags":[)";
-  bool first = true;
-  for (auto* t : sprite->frameTags())
-  {
-    if (!first)
-      out << ",";
-    first = false;
-    out << "[" << t->fromFrame() << "," << t->toFrame() << "," << t->repeat() << "," << int(t->aniDir()) << ","
-        << t->color() << ",\"" << app::escapeWorkshopJsonString(t->name()) << "\"]";
-  }
-  out << R"(],"cels":[)";
-  first = true;
-  constexpr char hex[] = "0123456789abcdef";
-  std::vector<doc::Layer*> layers;
-  sprite->getLayersList(layers);
-  int64_t budget = 4194304;
-  for (auto* layer : layers)
-  {
-    if (!layer->isImage())
-      continue;
-    for (int f = 0; f < sprite->totalFrames(); ++f)
+    for (auto& [k, v] : q["params"].object())
     {
-      auto cel = layer->cel(f);
-      if (!cel)
-        continue;
-      auto* image = cel->image();
-      if ((budget -= int64_t(image->width()) * image->height()) < 0)
-        throw std::runtime_error("Lua snapshot exceeds 4 Mi pixels");
-      if (!first)
-        out << ",";
-      first = false;
-      out << "[" << int(sprite->layerToIndex(layer)) << "," << f << "," << cel->x() << "," << cel->y() << ","
-          << image->width() << "," << image->height() << "," << cel->opacity() << ",\"";
-      for (int y = 0; y < image->height(); ++y)
-        for (int x = 0; x < image->width(); ++x)
-        {
-          auto c = image->getPixel(x, y);
-          for (int n = indexed ? 4 : 28; n >= 0; n -= 4)
-            out << hex[(c >> n) & 15];
-        }
-      out << "\"]";
+      if (!v.isString())
+        throw std::runtime_error("Luau params must be string values");
+      req.params[k] = v.string();
     }
   }
-  out << "]}";
+
+  const app::LuauResult res = app::runLuauDrawingScript(sprite, req);
+  constexpr char hex[] = "0123456789abcdef";
+  out << R"({"stdout":")" << app::escapeWorkshopJsonString(res.stdoutText)
+      << R"(","saveRequested":)" << (res.saveRequested ? "true" : "false")
+      << R"(,"plan":")" << app::escapeWorkshopJsonString(res.plan)
+      << R"(","exports":[)";
+  for (size_t i = 0; i < res.exports.size(); ++i)
+  {
+    if (i > 0)
+      out << ",";
+    const auto& exp = res.exports[i];
+    out << "[" << exp.width << "," << exp.height << ",\"";
+    for (const uint8_t byte : exp.rgba)
+      out << hex[byte >> 4] << hex[byte & 15];
+    out << "\"]";
+  }
+  out << R"(],"stats":{"memoryPeakBytes":)" << res.stats.memoryPeakBytes
+      << R"(,"interruptTicks":)" << res.stats.interruptTicks
+      << R"(,"elapsedMs":)" << res.stats.elapsedMs << "}}";
 }
 
 bool equivalentTag(const doc::FrameTag* a, const doc::FrameTag* b)
@@ -193,8 +178,8 @@ int app_main(int argc, char** argv)
       std::ostringstream out;
       if (op == "ping")
         out << "true";
-      else if (op == "lua-state")
-        scriptState(out, sprite);
+      else if (op == "luau")
+        runLuauRpc(out, sprite, in);
       else if (op == "layers")
         out << engine.layers(sprite, nullptr, 0);
       else if (op == "S1")

@@ -131,6 +131,8 @@ target_link_libraries(besprited ${KEEP_INJECTIONS_BEGIN}
   delta
   ${KEEP_INJECTIONS_END}
   httplib
+  Luau.Compiler
+  Luau.VM
   ${LibArchive_LIBRARY}
   ${TINYXML2_LIBRARY}
   ${JPEG_LIBRARIES}

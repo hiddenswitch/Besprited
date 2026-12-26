@@ -319,6 +319,7 @@ add_library(app-lib
   document.cpp
   document_engine.cpp
   document_inspection.cpp
+  luau_runner.cpp
   document_api.cpp
   document_exporter.cpp
   document_range_ops.cpp
@@ -518,4 +519,4 @@ endif()
 
 # The script API includes httplib.h (http_internal.cpp): link the target so
 # its compile definitions (CPPHTTPLIB_OPENSSL_SUPPORT) match httplib.cpp.
-target_link_libraries(app-lib PRIVATE httplib)
+target_link_libraries(app-lib PRIVATE httplib Luau.Compiler Luau.VM)
