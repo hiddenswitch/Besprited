@@ -15,13 +15,13 @@ cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \
   -DWITH_DESKTOP_INTEGRATION=OFF \
   "$@"
 
-cmake --build "$BUILD_DIR" --target besprited-document-server document_api_tests ase_format_tests render_tests sprite_tests scroll_pixels_tests
+cmake --build "$BUILD_DIR" --target besprited-document-server document_api_tests document_editing_scenarios_tests ase_format_tests render_tests sprite_tests scroll_pixels_tests
 
 # Reset stale .gcda counters so the report reflects this run only.
 find "$BUILD_DIR" -name '*.gcda' -delete
 
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
-  ctest --test-dir "$BUILD_DIR" -R '(document_api|ase_format|render|sprite|scroll_pixels)_tests' --output-on-failure
+  ctest --test-dir "$BUILD_DIR" -R '(document_api|document_editing_scenarios|ase_format|render|sprite|scroll_pixels)_tests' --output-on-failure
 
 WORKER="$BUILD_DIR/bin/besprited-document-server"
 if command -v python3 >/dev/null && python3 -c "import websockets" 2>/dev/null; then
