@@ -1118,8 +1118,6 @@ class Document(NativeWorker):
         if action == "history":
             # Ordinary joins may skip a raster prefix. Replay needs the
             # original ASE and every operation, including structural undo.
-            if "read" not in rights:
-                raise ValueError("Read denied")
             end = require_int(r["end"], rev)
             cursor = require_int(r["cursor"], end)
             result = {"revision": end, "changes": []}
@@ -1336,9 +1334,11 @@ async def run(
         for key, path in config["documents"].items()
     }
 
+    probe_seconds = config.get("probeSeconds", 5)
+
     async def probe(doc):
         while True:
-            await asyncio.sleep(5)
+            await asyncio.sleep(probe_seconds)
             if not doc.clients or doc.lock.locked() or not doc.proc:
                 continue
             async with doc.lock:

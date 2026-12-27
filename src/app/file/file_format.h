@@ -81,9 +81,9 @@ protected:
   virtual const char* onGetExtensions() const = 0;
   virtual int onGetFlags() const = 0;
 
-  virtual bool onLoad(FileOp* fop) = 0;
+  virtual bool onLoad(FileOp* /*fop*/) { return false; }
   virtual bool onPostLoad(FileOp* fop) { return true; }
-  virtual bool onSave(FileOp* fop) = 0;
+  virtual bool onSave(FileOp* /*fop*/) { return false; }
   virtual void onDestroyData(FileOp* fop) {}
   virtual FileFormat* onGetSaveFormat(FileOp* fop) { return this; }
 

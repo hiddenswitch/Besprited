@@ -254,35 +254,37 @@ public:
   }
 
 protected:
+  static ToolPreferences* paintBucketPref()
+  {
+    if (!App::instance() || !App::instance()->isGui() || !App::instance()->toolBox())
+      return nullptr;
+    if (tools::Tool* bucket = App::instance()->toolBox()->getToolById("paint_bucket"))
+      return &Preferences::instance().tool(bucket);
+    return nullptr;
+  }
+
   bool onChecked(Context* ctx) override
   {
     (void)ctx;
-    if (App::instance() && App::instance()->isGui() && App::instance()->toolBox())
-    {
-      if (tools::Tool* bucket = App::instance()->toolBox()->getToolById("paint_bucket"))
-        return Preferences::instance().tool(bucket).contiguous();
-    }
-    return m_headlessContiguous;
+    if (auto* pref = paintBucketPref())
+      return pref->contiguous();
+    return m_contiguous;
   }
 
   void onExecute(Context* ctx) override
   {
     (void)ctx;
-    if (App::instance() && App::instance()->isGui() && App::instance()->toolBox())
+    if (auto* pref = paintBucketPref())
     {
-      if (tools::Tool* bucket = App::instance()->toolBox()->getToolById("paint_bucket"))
-      {
-        auto& toolPref = Preferences::instance().tool(bucket);
-        toolPref.contiguous(!toolPref.contiguous());
-        m_headlessContiguous = toolPref.contiguous();
-        return;
-      }
+      pref->contiguous(!pref->contiguous());
+      m_contiguous = pref->contiguous();
+      return;
     }
-    m_headlessContiguous = !m_headlessContiguous;
+    m_contiguous = !m_contiguous;
   }
 
 private:
-  bool m_headlessContiguous = true;
+  bool m_contiguous = true;
 };
 
 class FillAndStrokeCommand : public Command

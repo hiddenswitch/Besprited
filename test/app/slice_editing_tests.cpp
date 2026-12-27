@@ -221,16 +221,23 @@ TEST(SliceEditing, RegisteredCommandsCreateDuplicateEditAndRemove)
   EXPECT_EQ("Hitbox Copy", sprite->slices()[1].name);
 
   Params pProp;
-  pProp.set("name", "Hitbox Copy");
+  pProp.set("index", "1");
   pProp.set("newName", "Hurtbox");
+  pProp.set("x", "3");
+  pProp.set("y", "4");
+  pProp.set("width", "12");
+  pProp.set("height", "12");
   pProp.set("centerX", "2");
   pProp.set("centerY", "2");
   pProp.set("centerWidth", "6");
   pProp.set("centerHeight", "8");
+  pProp.set("pivotX", "6");
+  pProp.set("pivotY", "6");
   ctx.executeCommand(propSlice, pProp);
   EXPECT_EQ("Hurtbox", sprite->slices()[1].name);
   EXPECT_EQ(3u, sprite->slices()[1].flags); // 9-patch + pivot
   EXPECT_EQ(6u, sprite->slices()[1].keys[0].center[2]);
+  EXPECT_EQ(6, sprite->slices()[1].keys[0].pivot[0]);
 
   Params pRem;
   pRem.set("name", "Hurtbox");
@@ -291,6 +298,23 @@ TEST(SliceEditing, LuauAndDocumentEngineCreateMutateAndRoundTripSlicesAndTags)
   EXPECT_EQ(8, sprite->slices()[0].keys[0].pivot[0]);
   EXPECT_EQ(4, sprite->frameTags().getByName("Idle")->repeat());
 
+  // Also test Luau hydrating & mutating an existing slice!
+  {
+    LuauRequest req2;
+    req2.source = R"LUAU(
+      local sl = app.activeSprite.slices[1]
+      assert(sl.name == "Panel" and sl.bounds.width == 16 and sl.center.width == 12 and sl.pivot.x == 8)
+      sl.name = "PanelV2"
+      sl.bounds.width = 20
+    )LUAU";
+    auto res2 = runLuauDrawingScript(sprite, req2);
+    ASSERT_FALSE(res2.plan.empty());
+    std::istringstream ss2("S1 2 script -1 -1 -1 -1 -1 -1 " + res2.plan);
+    engine.structure(ss2, true);
+    EXPECT_EQ("PanelV2", sprite->slices()[0].name);
+    EXPECT_EQ(20u, sprite->slices()[0].keys[0].width);
+  }
+
   // Save .aseprite and verify lossless reload!
   doc->setFilename(outPath);
   ASSERT_EQ(0, app::save_document(&ctx, doc.get()));
@@ -300,7 +324,7 @@ TEST(SliceEditing, LuauAndDocumentEngineCreateMutateAndRoundTripSlicesAndTags)
   ScopedDocument reloaded(app::load_document(&rctx, outPath.c_str(), true));
   ASSERT_NE(nullptr, reloaded);
   ASSERT_EQ(1u, reloaded->sprite()->slices().size());
-  EXPECT_EQ("Panel", reloaded->sprite()->slices()[0].name);
+  EXPECT_EQ("PanelV2", reloaded->sprite()->slices()[0].name);
   EXPECT_EQ(3u, reloaded->sprite()->slices()[0].flags);
   EXPECT_EQ(12u, reloaded->sprite()->slices()[0].keys[0].center[2]);
   EXPECT_EQ(8, reloaded->sprite()->slices()[0].keys[0].pivot[0]);

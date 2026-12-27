@@ -42,37 +42,26 @@ struct BeReader
   size_t pos = 0;
 
   bool canRead(size_t n) const { return n <= size && pos <= size - n; }
-  uint8_t u8()
-  {
-    if (!canRead(1))
-      return 0;
-    return data[pos++];
-  }
+  uint8_t u8() { return canRead(1) ? data[pos++] : 0; }
   uint16_t u16()
   {
-    if (!canRead(2))
-      return 0;
-    const uint16_t v = (uint16_t(data[pos]) << 8) | uint16_t(data[pos + 1]);
-    pos += 2;
-    return v;
+    const uint16_t hi = u8();
+    const uint16_t lo = u8();
+    return (hi << 8) | lo;
   }
   int16_t i16() { return static_cast<int16_t>(u16()); }
   uint32_t u32()
   {
-    if (!canRead(4))
-      return 0;
-    const uint32_t v = (uint32_t(data[pos]) << 24) | (uint32_t(data[pos + 1]) << 16) |
-                       (uint32_t(data[pos + 2]) << 8) | uint32_t(data[pos + 3]);
-    pos += 4;
-    return v;
+    const uint32_t hi = u16();
+    const uint32_t lo = u16();
+    return (hi << 16) | lo;
   }
   int32_t i32() { return static_cast<int32_t>(u32()); }
   std::string str(size_t n)
   {
-    if (!canRead(n))
-      return {};
-    std::string s(reinterpret_cast<const char*>(data + pos), n);
-    pos += n;
+    const size_t avail = std::min(n, size - pos);
+    std::string s(reinterpret_cast<const char*>(data + pos), avail);
+    pos += avail;
     return s;
   }
   void skip(size_t n) { pos = std::min(size, pos + n); }
@@ -103,13 +92,6 @@ struct BeWriter
     buf.insert(buf.end(), b, b + n);
   }
   void str(const char* s, size_t n) { bytes(s, n); }
-  void patchU32(size_t offset, uint32_t v)
-  {
-    buf[offset] = uint8_t((v >> 24) & 0xff);
-    buf[offset + 1] = uint8_t((v >> 16) & 0xff);
-    buf[offset + 2] = uint8_t((v >> 8) & 0xff);
-    buf[offset + 3] = uint8_t(v & 0xff);
-  }
 };
 
 std::vector<uint8_t> packBitsEncodeRow(const uint8_t* row, size_t len)
@@ -176,85 +158,46 @@ bool packBitsDecodeRow(const uint8_t* src, size_t srcLen, uint8_t* dst, size_t d
   return di == dstLen;
 }
 
+struct PsdBlendMapping
+{
+  doc::BlendMode mode;
+  const char* key;
+};
+
+constexpr PsdBlendMapping kPsdBlendModes[] = {
+    {doc::BlendMode::NORMAL, "norm"},
+    {doc::BlendMode::MULTIPLY, "mul "},
+    {doc::BlendMode::SCREEN, "scrn"},
+    {doc::BlendMode::OVERLAY, "over"},
+    {doc::BlendMode::DARKEN, "dark"},
+    {doc::BlendMode::LIGHTEN, "lite"},
+    {doc::BlendMode::COLOR_DODGE, "div "},
+    {doc::BlendMode::COLOR_BURN, "idiv"},
+    {doc::BlendMode::HARD_LIGHT, "hLit"},
+    {doc::BlendMode::SOFT_LIGHT, "sLit"},
+    {doc::BlendMode::DIFFERENCE, "diff"},
+    {doc::BlendMode::EXCLUSION, "smud"},
+    {doc::BlendMode::HSL_HUE, "hue "},
+    {doc::BlendMode::HSL_SATURATION, "sat "},
+    {doc::BlendMode::HSL_COLOR, "colr"},
+    {doc::BlendMode::HSL_LUMINOSITY, "lum "},
+    {doc::BlendMode::ADD, "lddg"},
+    {doc::BlendMode::SUBTRACT, "fsub"},
+};
+
 const char* blendModeToPsdKey(doc::BlendMode bm)
 {
-  switch (bm)
-  {
-  case doc::BlendMode::MULTIPLY:
-    return "mul ";
-  case doc::BlendMode::SCREEN:
-    return "scrn";
-  case doc::BlendMode::OVERLAY:
-    return "over";
-  case doc::BlendMode::DARKEN:
-    return "dark";
-  case doc::BlendMode::LIGHTEN:
-    return "lite";
-  case doc::BlendMode::COLOR_DODGE:
-    return "div ";
-  case doc::BlendMode::COLOR_BURN:
-    return "idiv";
-  case doc::BlendMode::HARD_LIGHT:
-    return "hLit";
-  case doc::BlendMode::SOFT_LIGHT:
-    return "sLit";
-  case doc::BlendMode::DIFFERENCE:
-    return "diff";
-  case doc::BlendMode::EXCLUSION:
-    return "smud";
-  case doc::BlendMode::HSL_HUE:
-    return "hue ";
-  case doc::BlendMode::HSL_SATURATION:
-    return "sat ";
-  case doc::BlendMode::HSL_COLOR:
-    return "colr";
-  case doc::BlendMode::HSL_LUMINOSITY:
-    return "lum ";
-  case doc::BlendMode::ADD:
-    return "lddg";
-  case doc::BlendMode::SUBTRACT:
-    return "fsub";
-  default:
-    return "norm";
-  }
+  for (const auto& m : kPsdBlendModes)
+    if (m.mode == bm)
+      return m.key;
+  return "norm";
 }
 
 doc::BlendMode psdKeyToBlendMode(const std::string& key)
 {
-  if (key == "mul ")
-    return doc::BlendMode::MULTIPLY;
-  if (key == "scrn")
-    return doc::BlendMode::SCREEN;
-  if (key == "over")
-    return doc::BlendMode::OVERLAY;
-  if (key == "dark")
-    return doc::BlendMode::DARKEN;
-  if (key == "lite")
-    return doc::BlendMode::LIGHTEN;
-  if (key == "div ")
-    return doc::BlendMode::COLOR_DODGE;
-  if (key == "idiv")
-    return doc::BlendMode::COLOR_BURN;
-  if (key == "hLit")
-    return doc::BlendMode::HARD_LIGHT;
-  if (key == "sLit")
-    return doc::BlendMode::SOFT_LIGHT;
-  if (key == "diff")
-    return doc::BlendMode::DIFFERENCE;
-  if (key == "smud")
-    return doc::BlendMode::EXCLUSION;
-  if (key == "hue ")
-    return doc::BlendMode::HSL_HUE;
-  if (key == "sat ")
-    return doc::BlendMode::HSL_SATURATION;
-  if (key == "colr")
-    return doc::BlendMode::HSL_COLOR;
-  if (key == "lum ")
-    return doc::BlendMode::HSL_LUMINOSITY;
-  if (key == "lddg")
-    return doc::BlendMode::ADD;
-  if (key == "fsub")
-    return doc::BlendMode::SUBTRACT;
+  for (const auto& m : kPsdBlendModes)
+    if (key == m.key)
+      return m.mode;
   return doc::BlendMode::NORMAL;
 }
 

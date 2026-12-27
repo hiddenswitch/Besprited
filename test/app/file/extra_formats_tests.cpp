@@ -10,6 +10,8 @@
 #include "app/context.h"
 #include "app/document.h"
 #include "app/file/file.h"
+#include "app/file/file_format.h"
+#include "app/file/file_formats_manager.h"
 #include "doc/cel.h"
 #include "doc/image.h"
 #include "doc/layer.h"
@@ -290,4 +292,116 @@ TEST(ExtraFormats, CssExporterEmitsBoxShadowPixelArt)
   EXPECT_NE(std::string::npos, css.find("3px 0px rgba(255, 128, 0,"));
 
   std::remove(path.c_str());
+}
+
+// 5. Edge cases: PSD blend modes, raw uncompressed PSD, malformed PSDs, SVG/CSS load rejection & empty sprites
+TEST(ExtraFormats, BlendModesRawPsdMalformedPsdAndEmptySvgCss)
+{
+  ensureAppInitialized();
+
+  // PSD with non-normal blend modes (Multiply, Screen, Overlay, Add, Subtract)
+  {
+    const std::string path = makeTempPath("blendmodes.psd");
+    std::remove(path.c_str());
+    TestContextT<app::Context> ctx;
+    ScopedDocument doc(static_cast<app::Document*>(ctx.documents().add(8, 8, ColorMode::RGB)));
+    Sprite* sprite = doc->sprite();
+    auto* base = static_cast<LayerImage*>(sprite->layer(0));
+    base->setBlendMode(BlendMode::MULTIPLY);
+    clear_image(base->cel(0)->image(), rgba(200, 100, 50, 255));
+    for (BlendMode bm : {BlendMode::SCREEN, BlendMode::OVERLAY, BlendMode::DARKEN, BlendMode::LIGHTEN,
+                         BlendMode::COLOR_DODGE, BlendMode::COLOR_BURN, BlendMode::HARD_LIGHT, BlendMode::SOFT_LIGHT,
+                         BlendMode::DIFFERENCE, BlendMode::EXCLUSION, BlendMode::HSL_HUE, BlendMode::HSL_SATURATION,
+                         BlendMode::HSL_COLOR, BlendMode::HSL_LUMINOSITY, BlendMode::ADD, BlendMode::SUBTRACT})
+    {
+      auto* l = new LayerImage(sprite);
+      l->setName("BM");
+      l->setBlendMode(bm);
+      ImageRef im(Image::create(IMAGE_RGB, 2, 2));
+      clear_image(im.get(), rgba(100, 150, 200, 255));
+      l->addCel(std::make_shared<Cel>(0, im));
+      sprite->folder()->addLayer(l);
+    }
+    doc->setFilename(path);
+    ASSERT_EQ(0, app::save_document(&ctx, doc.get()));
+    doc.close();
+
+    TestContextT<app::Context> rctx;
+    ScopedDocument reloaded(app::load_document(&rctx, path.c_str(), false));
+    ASSERT_NE(nullptr, reloaded);
+    EXPECT_EQ(BlendMode::MULTIPLY, static_cast<LayerImage*>(reloaded->sprite()->layer(0))->blendMode());
+    EXPECT_EQ(BlendMode::SUBTRACT, static_cast<LayerImage*>(reloaded->sprite()->layer(16))->blendMode());
+    reloaded.close();
+    std::remove(path.c_str());
+  }
+
+  // Raw uncompressed RGB PSD (compression=0, no Layer & Mask section -> exercises merged raw loader!)
+  {
+    const std::string path = makeTempPath("raw-merged.psd");
+    std::vector<uint8_t> raw = {
+        '8', 'B', 'P', 'S', 0, 1, 0, 0, 0, 0, 0, 0,
+        0, 4,             // 4 channels (RGBA)
+        0, 0, 0, 2,       // height=2
+        0, 0, 0, 2,       // width=2
+        0, 8,             // depth=8
+        0, 3,             // RGB
+        0, 0, 0, 0,       // color mode data len
+        0, 0, 0, 0,       // image resources len
+        0, 0, 0, 0,       // layer & mask len (0 -> merged image path)
+        0, 0,             // compression = 0 (raw)
+        10, 20, 30, 40,   // R plane
+        50, 60, 70, 80,   // G plane
+        90, 100, 110, 120,// B plane
+        255, 255, 255, 255// A plane
+    };
+    {
+      std::ofstream ofs(path, std::ios::binary);
+      ofs.write(reinterpret_cast<const char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
+    }
+    TestContextT<app::Context> rctx;
+    ScopedDocument reloaded(app::load_document(&rctx, path.c_str(), false));
+    ASSERT_NE(nullptr, reloaded);
+    EXPECT_EQ(rgba(10, 50, 90, 255), get_pixel(static_cast<LayerImage*>(reloaded->sprite()->layer(0))->cel(0)->image(), 0, 0));
+    reloaded.close();
+    std::remove(path.c_str());
+  }
+
+  // Malformed PSDs fail cleanly without crashing
+  for (const auto& [fname, bytes] : std::vector<std::pair<std::string, std::vector<uint8_t>>>{
+           {"bad-sig.psd", std::vector<uint8_t>(32, 'X')},
+           {"bad-ver.psd", {'8', 'B', 'P', 'S', 0, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 1, 0, 8, 0, 3}},
+           {"bad-depth.psd", {'8', 'B', 'P', 'S', 0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 1, 0, 16, 0, 3}},
+           {"bad-mode.psd", {'8', 'B', 'P', 'S', 0, 1, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 1, 0, 8, 0, 4}},
+           {"bad-comp.psd", {'8', 'B', 'P', 'S', 0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 1, 0, 8, 0, 3,
+                             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9}},
+       })
+  {
+    const std::string p = makeTempPath(fname);
+    std::ofstream ofs(p, std::ios::binary);
+    ofs.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    ofs.close();
+    TestContextT<app::Context> rctx;
+    EXPECT_EQ(nullptr, app::load_document(&rctx, p.c_str(), false)) << fname;
+    std::remove(p.c_str());
+  }
+
+  // Empty transparent sprite -> CSS writes `box-shadow: none;`, SVG/CSS reject load
+  {
+    const std::string cssPath = makeTempPath("empty.css");
+    const std::string svgPath = makeTempPath("empty.svg");
+    TestContextT<app::Context> ctx;
+    ScopedDocument doc(static_cast<app::Document*>(ctx.documents().add(4, 4, ColorMode::RGB)));
+    static_cast<LayerImage*>(doc->sprite()->layer(0))->cel(0)->image()->clear(0);
+    doc->setFilename(cssPath);
+    ASSERT_EQ(0, app::save_document(&ctx, doc.get()));
+    doc->setFilename(svgPath);
+    ASSERT_EQ(0, app::save_document(&ctx, doc.get()));
+    doc.close();
+
+    EXPECT_NE(std::string::npos, readTextFile(cssPath).find("box-shadow: none;"));
+    EXPECT_FALSE(FileFormatsManager::instance()->getFileFormatByExtension("css")->support(FILE_SUPPORT_LOAD));
+    EXPECT_FALSE(FileFormatsManager::instance()->getFileFormatByExtension("svg")->support(FILE_SUPPORT_LOAD));
+    std::remove(cssPath.c_str());
+    std::remove(svgPath.c_str());
+  }
 }

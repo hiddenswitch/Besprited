@@ -222,4 +222,19 @@ TEST(ColorManagementAndQuantization, OctreeMapQuantizesAndMapsColorsAccurately)
   EXPECT_EQ(1, lookup.mapColor(250, 5, 5, 255));  // red -> 1
   EXPECT_EQ(2, lookup.mapColor(10, 240, 10, 255)); // green -> 2
   EXPECT_EQ(3, lookup.mapColor(5, 10, 250, 255)); // blue -> 3
+
+  // Edge cases: clear(), empty lookup, grayscale image with transparent pixels + maskIndex reservation
+  lookup.clear();
+  EXPECT_EQ(0, lookup.mapColor(10, 20, 30, 255));
+  lookup.feedImage(nullptr);
+
+  ImageRef grayImg(Image::create(IMAGE_GRAYSCALE, 8, 8));
+  grayImg->clear(graya(0, 0));
+  for (int x = 0; x < 8; ++x)
+    put_pixel(grayImg.get(), x, 0, graya(uint8_t(x * 32), 255));
+  lookup.feedImage(grayImg.get(), true);
+  auto grayPal = doc::Palette::create(4);
+  lookup.makePalette(grayPal.get(), 4, 0);
+  EXPECT_EQ(0, lookup.mapColor(0, 0, 0, 0));
+  EXPECT_EQ(rgba(0, 0, 0, 0), grayPal->entry(0));
 }

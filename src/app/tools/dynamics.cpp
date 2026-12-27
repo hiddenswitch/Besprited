@@ -26,16 +26,9 @@ double normalize(double v, double lo, double hi)
 
 double sensorValue(doc::DynamicSensor sensor, const doc::DynamicsOptions& opts, double pressure, double velocity)
 {
-  switch (sensor)
-  {
-  case doc::DynamicSensor::Pressure:
+  if (sensor == doc::DynamicSensor::Pressure)
     return normalize(pressure, opts.minPressure, opts.maxPressure);
-  case doc::DynamicSensor::Velocity:
-    return normalize(velocity, opts.minVelocity, opts.maxVelocity);
-  case doc::DynamicSensor::Static:
-  default:
-    return 1.0;
-  }
+  return normalize(velocity, opts.minVelocity, opts.maxVelocity);
 }
 } // namespace
 

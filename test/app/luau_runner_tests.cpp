@@ -250,3 +250,57 @@ TEST(LuauRunner, IndexedSpriteBinaryBufferAndPaletteMutation)
                                                            4 - sprite->layer(0)->cel(0)->y()));
   EXPECT_EQ(rgba(10, 220, 80, 255), sprite->palette(0)->entry(2));
 }
+
+// 6. Full Luau runtime surface: indexed drawSprite, shrinkBounds, saveAs, validation errors & wall timeout.
+TEST(LuauRunner, IndexedDrawSpriteShrinkBoundsValidationAndWallTimeout)
+{
+  ensureAppInitialized();
+  TestContextT<app::Context> ctx;
+  ScopedDocument idxDoc(static_cast<app::Document*>(ctx.documents().add(16, 16, ColorMode::INDEXED)));
+  Sprite* sprite = idxDoc->sprite();
+  auto pal = Palette::create(4);
+  pal->setEntry(0, rgba(0, 0, 0, 0));
+  pal->setEntry(1, rgba(255, 0, 0, 255));
+  pal->setEntry(2, rgba(0, 255, 0, 255));
+  pal->setEntry(3, rgba(0, 0, 255, 255));
+  sprite->setPalette(*pal, true);
+  sprite->setTransparentColor(0);
+
+  LuauRequest req;
+  req.source = R"LUAU(
+    local s = app.activeSprite
+    local c = s:newCel(s.layers[1], 1)
+    c.image:drawPixel(2, 3, Color{ index = 1 })
+    c.image:drawPixel(4, 5, 2)
+    local b = c.image:shrinkBounds()
+    assert(b.x == 2 and b.y == 3 and b.width == 3 and b.height == 3)
+    local flat = Image(s.width, s.height, ColorMode.RGB)
+    flat:drawSprite(s, 1)
+    assert(app.pixelColor.rgbaR(flat:getPixel(2, 3)) == 255)
+    flat:saveAs({ palette = s.palettes[1] })
+    s.transparentColor = 0
+  )LUAU";
+  auto res = runLuauDrawingScript(sprite, req);
+  EXPECT_EQ(1u, res.exports.size());
+  EXPECT_FALSE(res.plan.empty());
+
+  EXPECT_THROW(runLuauDrawingScript(nullptr, req), std::runtime_error);
+  LuauRequest emptySrc;
+  emptySrc.source = "";
+  EXPECT_THROW(runLuauDrawingScript(sprite, emptySrc), std::runtime_error);
+  LuauRequest badFrame = req;
+  badFrame.activeFrame = 99;
+  EXPECT_THROW(runLuauDrawingScript(sprite, badFrame), std::runtime_error);
+  LuauRequest badLayer = req;
+  badLayer.activeLayer = 99;
+  EXPECT_THROW(runLuauDrawingScript(sprite, badLayer), std::runtime_error);
+
+  ScopedDocument grayDoc(static_cast<app::Document*>(ctx.documents().add(8, 8, ColorMode::GRAYSCALE)));
+  EXPECT_THROW(runLuauDrawingScript(grayDoc->sprite(), req), std::runtime_error);
+
+  LuauRequest slowReq;
+  slowReq.source = "local x = 0; while true do x += 1 end";
+  slowReq.limits.maxInterruptTicks = 500'000'000;
+  slowReq.limits.maxWallMs = 2;
+  EXPECT_THROW(runLuauDrawingScript(sprite, slowReq), std::runtime_error);
+}

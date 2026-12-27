@@ -180,6 +180,19 @@ TEST(TilemapNative, CreateEditUndoRedoFlipsAndRoundTripLosslessly)
 
   reloaded.close();
   std::remove(outPath.c_str());
+
+  // Edge cases: out-of-bounds getTile/setTile, auto-grow setTile, empty rasterize, empty exportSheet
+  TilemapData edge;
+  EXPECT_EQ(notile, edge.getTile(-1, 0));
+  edge.setTile(-1, 0, 5);
+  edge.width = 2;
+  edge.height = 2;
+  edge.setTile(1, 1, tile(1, 0));
+  EXPECT_EQ(tile(1, 0), edge.getTile(1, 1));
+  TilemapData zeroGrid;
+  EXPECT_EQ(1, zeroGrid.rasterize(nullptr, nullptr)->width());
+  Tileset emptyTs;
+  EXPECT_EQ(1, emptyTs.exportSheet()->width());
 }
 
 // 2. ConvertLayer (Image <-> Tilemap) and ExportTileset commands work with full undo/redo.

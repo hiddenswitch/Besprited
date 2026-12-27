@@ -35,17 +35,9 @@ class SvgFormat : public FileFormat
            FILE_SUPPORT_INDEXED;
   }
 
-  bool onLoad(FileOp* fop) override
-  {
-    fop->setError("SVG import is not supported; use SVG for pixel-art export.\n");
-    return false;
-  }
-
   bool onSave(FileOp* fop) override
   {
     const doc::Sprite* sprite = fop->document()->sprite();
-    if (!sprite)
-      return false;
 
     const int w = sprite->width();
     const int h = sprite->height();

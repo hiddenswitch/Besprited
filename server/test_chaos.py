@@ -919,6 +919,219 @@ def run_managed_edge_cases(worker):
         print("Managed edge cases (symlink, hardlink, state perms, creation, readOnly, missing bundle) passed")
 
 
+async def run_protocol_validation_and_worker_edge_tests(worker: str):
+    """Cover server validation branches, probe healthcheck, receipt/layers, Luau/import errors, and worker RPC errors."""
+    import base64
+    import subprocess
+    import zlib
+    from documents import digest as doc_digest, run as run_server
+
+    with tempfile.TemporaryDirectory(prefix="besprited-proto-edges-") as td:
+        root = Path(td)
+        sprite = root / "edge.aseprite"
+        sprite.write_bytes(blank(16, 16))
+        state_dir = root / "state"
+        origin = "http://edge.test"
+        editor_tok = secrets.token_hex(24)
+        no_export_tok = secrets.token_hex(24)
+
+        # 1. Config validation in run(): duplicate document file & empty document ID
+        for bad_docs, expected in [
+            ({"a": str(sprite), "b": str(sprite)}, "Duplicate document file"),
+            ({"": str(sprite)}, "Empty document ID"),
+        ]:
+            try:
+                await run_server(
+                    {"documents": bad_docs, "origins": [origin], "principals": {}},
+                    worker,
+                    state_dir / "bad",
+                    0,
+                )
+            except ValueError as err:
+                assert expected in str(err), err
+            else:
+                raise AssertionError(f"Expected {expected}")
+
+        # 2. Direct worker CLI & RPC error branches (covers document_server.cpp edge paths!)
+        worker_env = {**os.environ, "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"}
+        bad_argc = subprocess.run([worker], capture_output=True, env=worker_env)
+        assert bad_argc.returncode == 2
+        proc = subprocess.Popen(
+            [worker, str(sprite), str(root / "out.aseprite")],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=worker_env,
+        )
+
+        def worker_rpc(cmd: str):
+            proc.stdin.write((cmd + "\n").encode())
+            proc.stdin.flush()
+            while True:
+                line = proc.stdout.readline().decode("utf-8", "replace").strip()
+                if line.startswith("{"):
+                    return json.loads(line)
+
+        try:
+            assert "error" in worker_rpc("bogus-op")
+            assert "error" in worker_rpc("render 99")
+            assert "error" in worker_rpc("luau []")
+            assert "error" in worker_rpc('luau {"source":123}')
+            assert "error" in worker_rpc('luau {"source":"return","params":{"a":1}}')
+            # Multiple saveAs() exports in a single Luau script exercises comma separator in document_server.cpp
+            multi_exp = worker_rpc(
+                "luau "
+                + json.dumps(
+                    {
+                        "source": (
+                            "local a = Image(2, 2); a:clear(0xffffffff); a:saveAs();"
+                            "local b = Image(2, 2); b:clear(0xff00ff00); b:saveAs()"
+                        )
+                    }
+                )
+            )
+            assert "result" in multi_exp and len(multi_exp["result"]["exports"]) == 2, multi_exp
+        finally:
+            proc.stdin.close()
+            proc.wait(timeout=10)
+
+        # 3. Live WebSocket server with short probeSeconds + sessionSeconds
+        port = free_port()
+        cfg_path = root / "config.json"
+        cfg = {
+            "documents": {"doc": str(sprite)},
+            "origins": [origin],
+            "probeSeconds": 0.05,
+            "sessionSeconds": 60,
+            "idleSeconds": 30,
+            "principals": {
+                doc_digest(editor_tok.encode()): {
+                    "name": "ed",
+                    "access": {"doc": ["read", "edit", "export", "script"]},
+                },
+                doc_digest(no_export_tok.encode()): {
+                    "name": "noexp",
+                    "access": {"doc": ["read", "edit", "script"]},
+                },
+            },
+        }
+        cfg_path.write_text(json.dumps(cfg))
+        ready_evt = asyncio.Event()
+        server_task = asyncio.create_task(run_server(cfg, worker, state_dir, port, cfg_path, ready=ready_evt.set))
+        ws_url = f"ws://127.0.0.1:{port}"
+        try:
+            await asyncio.wait_for(ready_evt.wait(), 10)
+
+            # Invalid handshake payloads close with 1008
+            async with connect(ws_url, origin=origin, subprotocols=["besprited.v1"]) as bad_ws:
+                await bad_ws.send(json.dumps({"token": 123, "document": "doc", "version": 1}))
+                try:
+                    await bad_ws.recv()
+                except ConnectionClosed as exc:
+                    assert exc.code == 1008
+
+            # Valid editor & no-export peers
+            ed = ChaosPeer("ed", editor_tok, ws_url, "doc", origin)
+            noexp = ChaosPeer("noexp", no_export_tok, ws_url, "doc", origin)
+            await ed.connect()
+            await noexp.connect()
+
+            # Let probe() fire at least once while client is connected!
+            await asyncio.sleep(0.12)
+
+            # Receipt (missing), layers refresh, wrong generation, unsupported action, bad pixel, bad inspect
+            _, r = await ed.call({"action": "receipt", "op": "nonexistent"})
+            assert r.get("duplicate") is False
+            _, r = await ed.call({"action": "layers"})
+            assert "data" in r and r["data"]["width"] == 16
+            _, r = await ed.call({"action": "layers", "generation": "wrong-gen"})
+            assert "Wrong generation" in r.get("error", "")
+            _, r = await ed.call({"action": "render", "frame": 0, "generation": "wrong-gen"})
+            assert "Wrong generation" in r.get("error", "")
+            _, r = await ed.call({"action": "unsupported-action", "base": ed.revision})
+            assert "Unsupported action" in r.get("error", ""), r
+            _, r = await ed.call({"action": "paint", "base": ed.revision, "frame": 0, "pixels": ["bad"]})
+            assert "Bad pixel" in r.get("error", "")
+            _, r = await ed.call({"action": "inspect", "query": "not-a-valid-query"})
+            assert "error" in r
+            _, r = await ed.call({"action": "recover", "base": ed.revision})
+            assert "Recovery requires" in r.get("error", "")
+
+            # Import-layer validation matrix
+            zrgba = base64.b64encode(zlib.compress(bytes(4 * 4 * 4))).decode()
+            for payload, substr in [
+                ({"action": "import-layer", "base": 99, "expectedRevision": 99, "width": 4, "height": 4, "zrgba": zrgba}, "Stale import"),
+                ({"action": "import-layer", "base": 0, "expectedRevision": 0, "width": 0, "height": 4, "zrgba": zrgba}, "4 Mi"),
+                ({"action": "import-layer", "base": 0, "expectedRevision": 0, "width": 4, "height": 4, "x": 99999, "zrgba": zrgba}, "position"),
+                ({"action": "import-layer", "base": 0, "expectedRevision": 0, "width": 4, "height": 4, "mode": "bad", "zrgba": zrgba}, "mode"),
+                ({"action": "import-layer", "base": 0, "expectedRevision": 0, "width": 4, "height": 4, "visible": "yes", "zrgba": zrgba}, "visibility"),
+                ({"action": "import-layer", "base": 0, "expectedRevision": 0, "width": 4, "height": 4, "zrgba": "!!!not-base64!!!"}, "base64"),
+                ({"action": "import-layer", "base": 0, "expectedRevision": 0, "width": 4, "height": 4, "createLayer": True, "layer": 0, "layerName": "A", "zrgba": zrgba}, "new or existing"),
+                ({"action": "import-layer", "base": 0, "expectedRevision": 0, "width": 4, "height": 4, "createLayer": True, "layerName": "", "zrgba": zrgba}, "layer name"),
+                ({"action": "import-layer", "base": 0, "expectedRevision": 0, "width": 4, "height": 4, "zrgba": zrgba}, "Specify layer"),
+                ({"action": "import-layer", "base": 0, "expectedRevision": 0, "width": 4, "height": 4, "layerPath": "NoSuchLayer", "zrgba": zrgba}, "Missing or ambiguous"),
+            ]:
+                _, res = await ed.call(payload)
+                assert substr.lower() in res.get("error", "").lower(), (payload, res)
+
+            # Luau validation matrix + Export denied on saveAs() for non-exporter + live slice creation!
+            _, res = await ed.call({"action": "lua", "base": ed.revision, "expectedRevision": ed.revision, "source": ""})
+            assert "Invalid Lua source" in res.get("error", "")
+            _, res = await noexp.call(
+                {
+                    "action": "lua",
+                    "base": noexp.revision,
+                    "expectedRevision": noexp.revision,
+                    "source": "app.activeSprite:saveAs()",
+                }
+            )
+            assert "Export denied" in res.get("error", ""), res
+
+            # Valid Luau script creating a Slice + painting -> receipt confirms duplicate=True!
+            op_id, res = await ed.call(
+                {
+                    "action": "lua",
+                    "base": ed.revision,
+                    "expectedRevision": ed.revision,
+                    "source": 'local sl = app.activeSprite:newSlice(Rectangle(1, 2, 6, 8)); sl.name = "UI"',
+                }
+            )
+            assert "error" not in res and res["revision"] == 1, res
+            _, rec = await ed.call({"action": "receipt", "op": op_id})
+            assert rec["duplicate"] is True and rec["revision"] == 1
+
+            # Cannot discard across layer/frame/script changes when structure changed
+            _, res = await ed.call(
+                {
+                    "action": "structure",
+                    "base": ed.revision,
+                    "kind": "add-layer",
+                    "name": "Extra",
+                    "parent": -1,
+                    "after": -1,
+                }
+            )
+            assert "error" not in res
+            _, disc = await ed.call(
+                {"action": "discard", "base": ed.revision, "expectedRevision": ed.revision, "expectedSaved": 0}
+            )
+            assert "Cannot discard across" in disc.get("error", ""), disc
+
+            # Mid-session invalid message (action="join") closes cleanly
+            await noexp.ws.send(json.dumps({"id": "badjoin", "action": "join"}))
+            await asyncio.wait_for(noexp.ws.wait_closed(), 2)
+
+            await ed.close()
+            await noexp.close()
+        finally:
+            server_task.cancel()
+            try:
+                await server_task
+            except asyncio.CancelledError:
+                pass
+        print("Protocol validation, probe healthcheck, Luau slice/error & worker edge tests passed")
+
+
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("worker", help="Path to besprited-document-server executable")
@@ -930,6 +1143,7 @@ async def main():
     await run_chaos_storm(worker, args.seed, args.rounds)
     await run_sigkill_and_mixed_ops_chaos(worker)
     await run_http_security_and_limits_test(worker)
+    await run_protocol_validation_and_worker_edge_tests(worker)
     run_managed_flock_stampede(worker)
     run_managed_edge_cases(worker)
 

@@ -122,13 +122,26 @@ TEST(ErgonomicsAndDynamics, LayerSoloLockOpacityGroupAndPreferencesCommands)
   EXPECT_TRUE(grp->isVisible());
   EXPECT_FALSE(l2->isVisible());
 
-  // LayerLock toggles editable
+  // SoloLayer on folder keeps folder + children visible, then restores
+  ctx.setActiveLayer(grp);
+  ctx.executeCommand(soloCmd);
+  EXPECT_TRUE(grp->isVisible());
+  EXPECT_TRUE(l2->isVisible());
+  EXPECT_FALSE(l0->isVisible());
+  ctx.executeCommand(soloCmd);
+  EXPECT_FALSE(l2->isVisible());
+
+  // LayerLock toggles editable + isChecked
+  ctx.setActiveLayer(l1);
   app::Command* lockCmd = CommandsModule::instance()->getCommandByName(CommandId::LayerLock);
   ASSERT_NE(nullptr, lockCmd);
+  EXPECT_FALSE(lockCmd->isChecked(&ctx));
   EXPECT_TRUE(l1->isEditable());
   ctx.executeCommand(lockCmd);
+  EXPECT_TRUE(lockCmd->isChecked(&ctx));
   EXPECT_FALSE(l1->isEditable());
   ctx.executeCommand(lockCmd);
+  EXPECT_FALSE(lockCmd->isChecked(&ctx));
   EXPECT_TRUE(l1->isEditable());
 
   // LayerOpacity & CelOpacity (with undo/redo)
@@ -290,12 +303,18 @@ TEST(ErgonomicsAndDynamics, BrushDynamicsEvaluatesPressureAndVelocity)
   EXPECT_EQ(90, sHi.angle);
   EXPECT_NEAR(1.0, sHi.gradient, 1e-6);
 
-  // Static mode keeps base maxSize/0 angle
+  // Static mode keeps base maxSize/0 angle/0 gradient + degenerate range safety
   opts.size = doc::DynamicSensor::Static;
   opts.angle = doc::DynamicSensor::Static;
+  opts.gradient = doc::DynamicSensor::Static;
   auto sStatic = app::tools::evaluateDynamics(opts, 0.1, 10.0);
   EXPECT_EQ(18, sStatic.size);
   EXPECT_EQ(0, sStatic.angle);
+  EXPECT_NEAR(0.0, sStatic.gradient, 1e-6);
+  opts.gradient = doc::DynamicSensor::Velocity;
+  opts.minVelocity = 50.0;
+  opts.maxVelocity = 50.0;
+  EXPECT_NEAR(0.0, app::tools::evaluateDynamics(opts, 0.5, 50.0).gradient, 1e-6);
 }
 
 // 4. Selection / Image Skew (Horizontal & Vertical Shear) + Skew command with undo/redo

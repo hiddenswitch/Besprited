@@ -123,8 +123,6 @@ void OctreeMap::collectReducible(Node* node, int level, std::array<std::vector<N
 
 void OctreeMap::collectLeaves(const Node* node, std::vector<const Node*>& out) const
 {
-  if (!node)
-    return;
   if (node->isLeaf)
   {
     if (node->pixelCount > 0)
@@ -203,8 +201,6 @@ void OctreeMap::makePalette(Palette* palette, int maxColors, int maskIndex)
   collectLeaves(m_root.get(), leaves);
   std::sort(leaves.begin(), leaves.end(),
             [](const Node* a, const Node* b) { return a->pixelCount > b->pixelCount; });
-  if (leaves.size() > targetLeaves)
-    leaves.resize(targetLeaves);
 
   const int finalSize = std::max(1, static_cast<int>(leaves.size()) + (reserveMask ? 1 : 0));
   palette->resize(finalSize);
