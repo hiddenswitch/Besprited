@@ -33,6 +33,16 @@ void write_celdata(std::ostream& os, const CelData* celdata)
   write8(os, celdata->opacity());
   write32(os, celdata->image()->id());
   write_user_data(os, celdata->userData());
+  write8(os, celdata->hasTilemapData() ? 1 : 0);
+  if (celdata->hasTilemapData())
+  {
+    const auto& tm = *celdata->tilemapData();
+    write32(os, static_cast<uint32_t>(tm.width));
+    write32(os, static_cast<uint32_t>(tm.height));
+    write32(os, static_cast<uint32_t>(tm.tiles.size()));
+    for (tile_t t : tm.tiles)
+      write32(os, t);
+  }
 }
 
 CelData* read_celdata(std::istream& is, SubObjectsIO* subObjects, bool setId)
@@ -43,6 +53,19 @@ CelData* read_celdata(std::istream& is, SubObjectsIO* subObjects, bool setId)
   const int opacity = read8(is);
   const ObjectId imageId = read32(is);
   const UserData userData = read_user_data(is);
+  const uint8_t hasTm = read8(is);
+  std::optional<TilemapData> tmData;
+  if (hasTm != 0)
+  {
+    TilemapData tm;
+    tm.width = static_cast<int>(read32(is));
+    tm.height = static_cast<int>(read32(is));
+    const uint32_t count = read32(is);
+    tm.tiles.resize(count);
+    for (uint32_t i = 0; i < count; ++i)
+      tm.tiles[i] = read32(is);
+    tmData = std::move(tm);
+  }
 
   const ImageRef image(subObjects->getImageRef(imageId));
   if (!image)
@@ -52,6 +75,8 @@ CelData* read_celdata(std::istream& is, SubObjectsIO* subObjects, bool setId)
   celdata->setPosition(x, y);
   celdata->setOpacity(opacity);
   celdata->setUserData(userData);
+  if (tmData.has_value())
+    celdata->setTilemapData(std::move(*tmData));
   if (setId)
     celdata->setId(id);
   return celdata.release();

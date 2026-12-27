@@ -25,6 +25,7 @@
 #include "base/file_handle.h"
 #include "base/path.h"
 #include "doc/doc.h"
+#include "doc/layer_tilemap.h"
 #include "ui/alert.h"
 #include "zlib.h"
 
@@ -85,6 +86,7 @@
 
 #define ASE_USER_DATA_FLAG_HAS_TEXT 1
 #define ASE_USER_DATA_FLAG_HAS_COLOR 2
+#define ASE_USER_DATA_FLAG_HAS_PROPERTIES 4
 
 namespace app
 {
@@ -111,6 +113,8 @@ struct ASE_Header
   uint8_t transparent_index;
   uint8_t ignore[3];
   uint16_t ncolors;
+  uint8_t pixel_width;
+  uint8_t pixel_height;
 };
 
 struct ASE_FrameHeader
@@ -149,9 +153,11 @@ static void ase_file_prepare_frame_header(FILE* f, ASE_FrameHeader* frame_header
 static void ase_file_write_frame_header(FILE* f, ASE_FrameHeader* frame_header);
 
 static void ase_file_write_layers(FILE* f, ASE_FrameHeader* frame_header, const ASE_Header* header, const Layer* layer,
-                                  std::unordered_map<const Layer*, int>& fileLayerIndices, int& nextFileLayerIndex);
+                                  std::unordered_map<const Layer*, int>& fileLayerIndices, int& nextFileLayerIndex,
+                                  const std::map<std::string, uint32_t>& extIdByName);
 static void ase_file_write_cels(FILE* f, ASE_FrameHeader* frame_header, const Sprite* sprite, const Layer* layer,
-                                frame_t frame, const std::unordered_map<const Layer*, int>& fileLayerIndices);
+                                frame_t frame, const std::unordered_map<const Layer*, int>& fileLayerIndices,
+                                const std::map<std::string, uint32_t>& extIdByName);
 
 static void ase_file_write_padding(FILE* f, int bytes);
 static void ase_file_write_string(FILE* f, const std::string& string);
@@ -179,8 +185,10 @@ static void ase_file_write_mask_chunk(FILE* f, ASE_FrameHeader* frame_header, Ma
 #endif
 static void ase_file_read_frame_tags_chunk(AseReader& f, FrameTags* frameTags, std::deque<FrameTag*>& pending);
 static void ase_file_write_frame_tags_chunk(FILE* f, ASE_FrameHeader* frame_header, const FrameTags* frameTags);
-static void ase_file_read_user_data_chunk(AseReader& f, UserData* userData);
-static void ase_file_write_user_data_chunk(FILE* f, ASE_FrameHeader* frame_header, const UserData* userData);
+static void ase_file_read_user_data_chunk(AseReader& f, UserData* userData,
+                                          const std::map<uint32_t, std::string>& extNameById);
+static void ase_file_write_user_data_chunk(FILE* f, ASE_FrameHeader* frame_header, const UserData* userData,
+                                           const std::map<std::string, uint32_t>& extIdByName);
 
 class ChunkWriter
 {
@@ -264,15 +272,20 @@ bool AseFormat::onLoad(FileOp* fop)
   // Set transparent entry and preserve ASE header flags
   sprite->setTransparentColor(header.transparent_index);
   sprite->setAseHeaderFlags(header.flags);
+  if (header.pixel_width > 0 && header.pixel_height > 0)
+    sprite->setPixelRatio(doc::PixelRatio(header.pixel_width, header.pixel_height));
 
   // Prepare variables for layer chunks
   Layer* last_layer = sprite->folder();
   WithUserData* last_object_with_user_data = nullptr;
   doc::Slice* lastSlice = nullptr;
+  doc::Tileset* pendingTileset = nullptr;
+  bool pendingTilesetHasOwnUd = false;
+  bool seenSpriteObjects = false;
+  std::map<uint32_t, std::string> extNameById;
   int current_level = -1;
   std::vector<ASE_Layer> layers; // In file order
   AseTilemaps tilemaps;
-  bool has_tilemap_layers = false;
 
   // Read frame by frame to end-of-file
   for (frame_t frame(0); frame < sprite->totalFrames(); ++frame)
@@ -335,13 +348,14 @@ bool AseFormat::onLoad(FileOp* fop)
         {
           if (fop->rejectLossyImport &&
               (chunk_type == ASE_FILE_CHUNK_SLICES || chunk_type == ASE_FILE_CHUNK_CEL_EXTRA ||
-               chunk_type == ASE_FILE_CHUNK_EXTERNAL_FILE || chunk_type == ASE_FILE_CHUNK_TILESET ||
                chunk_type == ASE_FILE_CHUNK_MASK || chunk_type == ASE_FILE_CHUNK_PATH))
             throw base::Exception("Shared files cannot discard unsupported ASE chunks");
           if (chunk_type != ASE_FILE_CHUNK_USER_DATA)
           {
             lastSlice = nullptr;
             pendingTags.clear();
+            pendingTileset = nullptr;
+            pendingTilesetHasOwnUd = false;
           }
           switch (chunk_type)
           {
@@ -373,12 +387,11 @@ bool AseFormat::onLoad(FileOp* fop)
           case ASE_FILE_CHUNK_LAYER:
           {
             // The entry is added first, so a bad chunk keeps its index.
+            seenSpriteObjects = true;
             layers.emplace_back();
             last_object_with_user_data = nullptr;
             layers.back() = ase_file_read_layer_chunk(reader, &header, sprite.get(), &last_layer, &current_level);
             last_object_with_user_data = layers.back().layer;
-            if (layers.back().tileset)
-              has_tilemap_layers = true;
             if (layers.back().unsupported)
               fop->addWarning("Some layers have an unsupported type and were skipped.");
             if (layers.back().unknownBlendMode)
@@ -388,6 +401,7 @@ bool AseFormat::onLoad(FileOp* fop)
 
           case ASE_FILE_CHUNK_CEL:
           {
+            seenSpriteObjects = true;
             last_object_with_user_data = nullptr;
             Cel* cel = ase_file_read_cel_chunk(reader, sprite.get(), layers, tilemaps, frame, sprite->pixelFormat(),
                                                fop, &header);
@@ -414,6 +428,7 @@ bool AseFormat::onLoad(FileOp* fop)
 
           case ASE_FILE_CHUNK_TAGS:
             // The user data chunks which follow belong to the tags.
+            seenSpriteObjects = true;
             last_object_with_user_data = nullptr;
             ase_file_read_frame_tags_chunk(reader, &sprite->frameTags(), pendingTags);
             break;
@@ -438,8 +453,28 @@ bool AseFormat::onLoad(FileOp* fop)
               lastSlice = nullptr;
               break;
             }
+            if (pendingTileset)
+            {
+              UserData ud;
+              ase_file_read_user_data_chunk(reader, &ud, extNameById);
+              if (!pendingTilesetHasOwnUd)
+              {
+                pendingTileset->userData = std::move(ud);
+                pendingTilesetHasOwnUd = true;
+              }
+              else
+              {
+                pendingTileset->tileUserData.push_back(std::move(ud));
+              }
+              break;
+            }
             UserData userData;
-            ase_file_read_user_data_chunk(reader, &userData);
+            ase_file_read_user_data_chunk(reader, &userData, extNameById);
+            if (!last_object_with_user_data && !seenSpriteObjects && frame == 0)
+            {
+              sprite->setUserData(userData);
+              break;
+            }
             if (fop->rejectLossyImport && (reader.remaining() || !last_object_with_user_data))
               throw base::Exception("Shared files cannot discard ASE properties");
             if (last_object_with_user_data)
@@ -453,17 +488,25 @@ bool AseFormat::onLoad(FileOp* fop)
             auto& profile = sprite->colorProfileBytes();
             profile.resize(reader.remaining());
             reader.read(profile.data(), profile.size());
+            const auto decoded = doc::ColorSpace::decodeAseChunk(profile);
+            // Preserve exact original bytes while exposing parsed ColorSpace
+            auto rawCopy = profile;
+            sprite->setColorSpace(decoded);
+            sprite->colorProfileBytes() = std::move(rawCopy);
             break;
           }
 
           case ASE_FILE_CHUNK_TILESET:
-            // The user data chunks which follow belong to the tileset.
+            // The user data chunks which follow belong to the tileset and its tiles.
+            seenSpriteObjects = true;
             last_object_with_user_data = nullptr;
-            tilemaps.readTileset(reader, sprite.get());
+            pendingTileset = tilemaps.readTileset(reader, sprite.get());
+            pendingTilesetHasOwnUd = false;
             break;
 
           case ASE_FILE_CHUNK_SLICE:
           {
+            seenSpriteObjects = true;
             doc::Slice slice;
             const auto count = reader.dword();
             slice.flags = reader.dword();
@@ -497,8 +540,24 @@ bool AseFormat::onLoad(FileOp* fop)
             last_object_with_user_data = nullptr;
             break;
 
-          case ASE_FILE_CHUNK_CEL_EXTRA:
           case ASE_FILE_CHUNK_EXTERNAL_FILE:
+          {
+            const uint32_t entries = reader.dword();
+            reader.skip(8);
+            for (uint32_t i = 0; i < entries; ++i)
+            {
+              doc::ExternalFileEntry entry;
+              entry.id = reader.dword();
+              entry.type = static_cast<uint8_t>(reader.byte());
+              reader.skip(7);
+              entry.filename = reader.string();
+              extNameById[entry.id] = entry.filename;
+              sprite->externalFiles().push_back(std::move(entry));
+            }
+            break;
+          }
+
+          case ASE_FILE_CHUNK_CEL_EXTRA:
             // Not supported
             break;
 
@@ -545,8 +604,6 @@ bool AseFormat::onLoad(FileOp* fop)
   }
 
   tilemaps.rasterize(fop, sprite.get());
-  if (has_tilemap_layers)
-    fop->addWarning(kTilemapsConvertedWarning);
 
   fop->createDocument(sprite.get());
   // cppcheck-suppress ignoredReturnValue ; releasing ownership is the
@@ -657,15 +714,73 @@ bool AseFormat::onSave(FileOp* fop)
       ase_file_write_color2_chunk(f, &frame_header, pal);
     }
 
+    // Build external file table for extension-keyed UserData properties
+    std::vector<doc::ExternalFileEntry> extFiles = sprite->externalFiles();
+    std::map<std::string, uint32_t> extIdByName;
+    uint32_t maxExtId = 0;
+    for (const auto& ef : extFiles)
+    {
+      extIdByName[ef.filename] = ef.id;
+      if (ef.id > maxExtId)
+        maxExtId = ef.id;
+    }
+    auto registerUserDataExts = [&](const UserData& ud)
+    {
+      for (const auto& [extKey, _] : ud.propertiesMaps())
+      {
+        if (extKey.empty() || extIdByName.contains(extKey))
+          continue;
+        doc::ExternalFileEntry entry;
+        entry.id = ++maxExtId;
+        entry.type = 2; // extension properties
+        entry.filename = extKey;
+        extIdByName[extKey] = entry.id;
+        extFiles.push_back(std::move(entry));
+      }
+    };
+    if (frame == 0)
+    {
+      registerUserDataExts(sprite->userData());
+      for (const auto& ts : sprite->tilesets())
+      {
+        if (!ts)
+          continue;
+        registerUserDataExts(ts->userData);
+        for (const auto& tud : ts->tileUserData)
+          registerUserDataExts(tud);
+      }
+      std::vector<Layer*> allL;
+      sprite->getLayersList(allL);
+      for (const Layer* l : allL)
+      {
+        registerUserDataExts(l->userData());
+        if (l->isImage())
+        {
+          CelList cels;
+          l->getCels(cels);
+          for (const auto& c : cels)
+            if (c && c->data())
+              registerUserDataExts(c->data()->userData());
+        }
+      }
+    }
+
     // Write extra chunks in the first frame
     if (frame == 0)
     {
-      LayerIterator it = sprite->folder()->getLayerBegin();
-      LayerIterator end = sprite->folder()->getLayerEnd();
-
-      // Write layer chunks
-      for (; it != end; ++it)
-        ase_file_write_layers(f, &frame_header, &header, *it, fileLayerIndices, nextFileLayerIndex);
+      if (!extFiles.empty())
+      {
+        ChunkWriter chunk(f, &frame_header, ASE_FILE_CHUNK_EXTERNAL_FILE);
+        fputl(uint32_t(extFiles.size()), f);
+        ase_file_write_padding(f, 8);
+        for (const auto& ef : extFiles)
+        {
+          fputl(ef.id, f);
+          fputc(ef.type, f);
+          ase_file_write_padding(f, 7);
+          ase_file_write_string(f, ef.filename);
+        }
+      }
 
       const auto& profile = sprite->colorProfileBytes();
       if (!profile.empty())
@@ -673,6 +788,36 @@ bool AseFormat::onSave(FileOp* fop)
         ChunkWriter chunk(f, &frame_header, ASE_FILE_CHUNK_COLOR_PROFILE);
         fwrite(profile.data(), 1, profile.size(), f);
       }
+
+      if (!sprite->userData().isEmpty())
+        ase_file_write_user_data_chunk(f, &frame_header, &sprite->userData(), extIdByName);
+
+      // Write tilesets before layers/cels
+      for (const auto& ts : sprite->tilesets())
+      {
+        if (!ts)
+          continue;
+        {
+          ChunkWriter chunk(f, &frame_header, ASE_FILE_CHUNK_TILESET);
+          AseTilemaps::writeTilesetPayload(f, sprite, *ts);
+        }
+        const bool anyTileUd = std::any_of(ts->tileUserData.begin(), ts->tileUserData.end(),
+                                           [](const UserData& u) { return !u.isEmpty(); });
+        if (!ts->userData.isEmpty() || anyTileUd)
+          ase_file_write_user_data_chunk(f, &frame_header, &ts->userData, extIdByName);
+        if (anyTileUd)
+        {
+          for (const auto& tud : ts->tileUserData)
+            ase_file_write_user_data_chunk(f, &frame_header, &tud, extIdByName);
+        }
+      }
+
+      LayerIterator it = sprite->folder()->getLayerBegin();
+      LayerIterator end = sprite->folder()->getLayerEnd();
+
+      // Write layer chunks
+      for (; it != end; ++it)
+        ase_file_write_layers(f, &frame_header, &header, *it, fileLayerIndices, nextFileLayerIndex, extIdByName);
       for (const auto& slice : sprite->slices())
       {
         {
@@ -722,7 +867,7 @@ bool AseFormat::onSave(FileOp* fop)
     }
 
     // Write cel chunks
-    ase_file_write_cels(f, &frame_header, sprite, sprite->folder(), frame, fileLayerIndices);
+    ase_file_write_cels(f, &frame_header, sprite, sprite->folder(), frame, fileLayerIndices, extIdByName);
 
     // Write the frame header
     ase_file_write_frame_header(f, &frame_header);
@@ -789,6 +934,8 @@ static bool ase_file_read_header(FILE* f, ASE_Header* header)
   header->ncolors = fgetw(f);
   if (header->ncolors == 0) // 0 means 256 (old .ase files)
     header->ncolors = 256;
+  header->pixel_width = static_cast<uint8_t>(fgetc(f));
+  header->pixel_height = static_cast<uint8_t>(fgetc(f));
 
   fseek(f, header->pos + 128, SEEK_SET);
   return true;
@@ -835,6 +982,8 @@ static void ase_file_prepare_header(FILE* f, ASE_Header* header, const Sprite* s
   header->ignore[1] = 0;
   header->ignore[2] = 0;
   header->ncolors = sprite->palette(frame_t(0))->size();
+  header->pixel_width = static_cast<uint8_t>(std::clamp(sprite->pixelRatio().w, 1, 255));
+  header->pixel_height = static_cast<uint8_t>(std::clamp(sprite->pixelRatio().h, 1, 255));
 }
 
 static void ase_file_write_header(FILE* f, ASE_Header* header)
@@ -856,6 +1005,8 @@ static void ase_file_write_header(FILE* f, ASE_Header* header)
   fputc(header->ignore[1], f);
   fputc(header->ignore[2], f);
   fputw(header->ncolors, f);
+  fputc(header->pixel_width, f);
+  fputc(header->pixel_height, f);
 
   fseek(f, header->pos + 128, SEEK_SET);
 }
@@ -921,12 +1072,13 @@ static void ase_file_write_frame_header(FILE* f, ASE_FrameHeader* frame_header)
 }
 
 static void ase_file_write_layers(FILE* f, ASE_FrameHeader* frame_header, const ASE_Header* header, const Layer* layer,
-                                  std::unordered_map<const Layer*, int>& fileLayerIndices, int& nextFileLayerIndex)
+                                  std::unordered_map<const Layer*, int>& fileLayerIndices, int& nextFileLayerIndex,
+                                  const std::map<std::string, uint32_t>& extIdByName)
 {
   fileLayerIndices[layer] = nextFileLayerIndex++;
   ase_file_write_layer_chunk(f, frame_header, header, layer);
   if (!layer->userData().isEmpty())
-    ase_file_write_user_data_chunk(f, frame_header, &layer->userData());
+    ase_file_write_user_data_chunk(f, frame_header, &layer->userData(), extIdByName);
 
   if (layer->isFolder())
   {
@@ -934,12 +1086,13 @@ static void ase_file_write_layers(FILE* f, ASE_FrameHeader* frame_header, const 
          end = static_cast<const LayerFolder*>(layer)->getLayerEnd();
 
     for (; it != end; ++it)
-      ase_file_write_layers(f, frame_header, header, *it, fileLayerIndices, nextFileLayerIndex);
+      ase_file_write_layers(f, frame_header, header, *it, fileLayerIndices, nextFileLayerIndex, extIdByName);
   }
 }
 
 static void ase_file_write_cels(FILE* f, ASE_FrameHeader* frame_header, const Sprite* sprite, const Layer* layer,
-                                frame_t frame, const std::unordered_map<const Layer*, int>& fileLayerIndices)
+                                frame_t frame, const std::unordered_map<const Layer*, int>& fileLayerIndices,
+                                const std::map<std::string, uint32_t>& extIdByName)
 {
   if (layer->isImage())
   {
@@ -951,7 +1104,7 @@ static void ase_file_write_cels(FILE* f, ASE_FrameHeader* frame_header, const Sp
 
       if (!cel->link() && !cel->data()->userData().isEmpty())
       {
-        ase_file_write_user_data_chunk(f, frame_header, &cel->data()->userData());
+        ase_file_write_user_data_chunk(f, frame_header, &cel->data()->userData(), extIdByName);
       }
     }
   }
@@ -962,7 +1115,7 @@ static void ase_file_write_cels(FILE* f, ASE_FrameHeader* frame_header, const Sp
          end = static_cast<const LayerFolder*>(layer)->getLayerEnd();
 
     for (; it != end; ++it)
-      ase_file_write_cels(f, frame_header, sprite, *it, frame, fileLayerIndices);
+      ase_file_write_cels(f, frame_header, sprite, *it, frame, fileLayerIndices, extIdByName);
   }
 }
 
@@ -1171,10 +1324,13 @@ static ASE_Layer ase_file_read_layer_chunk(AseReader& f, ASE_Header* header, Spr
   if (layer_type == ASE_LAYER_TILEMAP)
     result.tileset = f.dword();
 
-  // Image layer (tilemap layers are converted to image layers)
+  // Image or native Tilemap layer
   if (layer_type == ASE_LAYER_IMAGE || layer_type == ASE_LAYER_TILEMAP)
   {
-    layer = std::make_unique<LayerImage>(sprite);
+    if (layer_type == ASE_LAYER_TILEMAP)
+      layer = std::make_unique<LayerTilemap>(sprite, *result.tileset);
+    else
+      layer = std::make_unique<LayerImage>(sprite);
 
     // Only transparent layers can have blend mode and opacity
     if (!(flags & ASE_LAYER_FLAG_BACKGROUND))
@@ -1264,7 +1420,7 @@ static void ase_file_write_layer_chunk(FILE* f, ASE_FrameHeader* frame_header, c
   fputw(static_cast<int>(layer->flags()), f);
 
   // Layer type
-  fputw(layer->isImage() ? 0 : (layer->isFolder() ? 1 : -1), f);
+  fputw(layer->isTilemap() ? ASE_LAYER_TILEMAP : (layer->isImage() ? ASE_LAYER_IMAGE : (layer->isFolder() ? ASE_LAYER_GROUP : -1)), f);
 
   // Layer child level
   LayerFolder* parent = layer->parent();
@@ -1302,6 +1458,9 @@ static void ase_file_write_layer_chunk(FILE* f, ASE_FrameHeader* frame_header, c
 
   /* layer name */
   ase_file_write_string(f, layer->name());
+
+  if (layer->isTilemap())
+    fputl(static_cast<const LayerTilemap*>(layer)->tilesetIndex(), f);
 
   if (header->flags & ASE_FILE_FLAG_LAYER_WITH_UUID)
   {
@@ -1928,7 +2087,8 @@ static void ase_file_write_cel_chunk(FILE* f, ASE_FrameHeader* frame_header, con
   ChunkWriter chunk(f, frame_header, ASE_FILE_CHUNK_CEL);
 
   auto link = cel->link();
-  int cel_type = (link ? ASE_FILE_LINK_CEL : ASE_FILE_COMPRESSED_CEL);
+  const bool writeTilemap = !link && layer && layer->isTilemap() && cel->data() && cel->data()->hasTilemapData();
+  int cel_type = link ? ASE_FILE_LINK_CEL : (writeTilemap ? ASE_FILE_TILEMAP_CEL : ASE_FILE_COMPRESSED_CEL);
 
   fputw(layer_index, f);
   fputw(cel->x(), f);
@@ -1979,6 +2139,10 @@ static void ase_file_write_cel_chunk(FILE* f, ASE_FrameHeader* frame_header, con
   case ASE_FILE_LINK_CEL:
     // Linked cel to another frame
     fputw(link->frame(), f);
+    break;
+
+  case ASE_FILE_TILEMAP_CEL:
+    AseTilemaps::writeTilemapCelPayload(f, *cel->data()->tilemapData());
     break;
 
   case ASE_FILE_COMPRESSED_CEL:
@@ -2144,7 +2308,248 @@ static void ase_file_write_frame_tags_chunk(FILE* f, ASE_FrameHeader* frame_head
   }
 }
 
-static void ase_file_read_user_data_chunk(AseReader& f, UserData* userData)
+static uint64_t readU64LE(AseReader& f)
+{
+  uint8_t b[8];
+  f.require(8);
+  f.read(b, 8);
+  uint64_t v = 0;
+  for (int i = 0; i < 8; ++i)
+    v |= (uint64_t(b[i]) << (i * 8));
+  return v;
+}
+
+static void writeU64LE(std::vector<uint8_t>& out, uint64_t v)
+{
+  for (int i = 0; i < 8; ++i)
+    out.push_back(uint8_t((v >> (i * 8)) & 0xff));
+}
+
+static void writeU32LE(std::vector<uint8_t>& out, uint32_t v)
+{
+  out.push_back(uint8_t(v & 0xff));
+  out.push_back(uint8_t((v >> 8) & 0xff));
+  out.push_back(uint8_t((v >> 16) & 0xff));
+  out.push_back(uint8_t((v >> 24) & 0xff));
+}
+
+static void writeU16LE(std::vector<uint8_t>& out, uint16_t v)
+{
+  out.push_back(uint8_t(v & 0xff));
+  out.push_back(uint8_t((v >> 8) & 0xff));
+}
+
+static void writeStrLE(std::vector<uint8_t>& out, const std::string& s)
+{
+  writeU16LE(out, uint16_t(s.size()));
+  out.insert(out.end(), s.begin(), s.end());
+}
+
+static doc::PropertyValue readPropertyValue(AseReader& f, uint16_t type, int depth);
+
+static doc::PropertiesMap readPropertiesMap(AseReader& f, int depth)
+{
+  if (depth > 32)
+    throw base::Exception("Excessive ASE UserData property nesting.");
+  const uint32_t count = f.dword();
+  doc::PropertiesMap m;
+  for (uint32_t i = 0; i < count; ++i)
+  {
+    std::string name = f.string();
+    const uint16_t type = f.word();
+    m[std::move(name)] = readPropertyValue(f, type, depth + 1);
+  }
+  return m;
+}
+
+static doc::PropertyValue readPropertyValue(AseReader& f, uint16_t type, int depth)
+{
+  if (depth > 32)
+    throw base::Exception("Excessive ASE UserData property nesting.");
+  switch (type)
+  {
+  case 0x0001:
+    return doc::PropertyValue::fromBool(f.byte() != 0);
+  case 0x0002:
+    return doc::PropertyValue::fromInt8(static_cast<int8_t>(f.byte()));
+  case 0x0003:
+    return doc::PropertyValue::fromUint8(static_cast<uint8_t>(f.byte()));
+  case 0x0004:
+    return doc::PropertyValue::fromInt16(static_cast<int16_t>(f.word()));
+  case 0x0005:
+    return doc::PropertyValue::fromUint16(f.word());
+  case 0x0006:
+    return doc::PropertyValue::fromInt32(static_cast<int32_t>(f.dword()));
+  case 0x0007:
+    return doc::PropertyValue::fromUint32(f.dword());
+  case 0x0008:
+    return doc::PropertyValue::fromInt64(static_cast<int64_t>(readU64LE(f)));
+  case 0x0009:
+    return doc::PropertyValue::fromUint64(readU64LE(f));
+  case 0x000A:
+    return doc::PropertyValue::fromFixed(static_cast<int32_t>(f.dword()));
+  case 0x000B:
+  {
+    const uint32_t bits = f.dword();
+    float v = 0;
+    std::memcpy(&v, &bits, 4);
+    return doc::PropertyValue::fromFloat(v);
+  }
+  case 0x000C:
+  {
+    const uint64_t bits = readU64LE(f);
+    double v = 0;
+    std::memcpy(&v, &bits, 8);
+    return doc::PropertyValue::fromDouble(v);
+  }
+  case 0x000D:
+    return doc::PropertyValue::fromString(f.string());
+  case 0x000E:
+  {
+    const int32_t x = static_cast<int32_t>(f.dword());
+    const int32_t y = static_cast<int32_t>(f.dword());
+    return doc::PropertyValue::fromPoint(gfx::Point(x, y));
+  }
+  case 0x000F:
+  {
+    const int32_t w = static_cast<int32_t>(f.dword());
+    const int32_t h = static_cast<int32_t>(f.dword());
+    return doc::PropertyValue::fromSize(gfx::Size(w, h));
+  }
+  case 0x0010:
+  {
+    const int32_t x = static_cast<int32_t>(f.dword());
+    const int32_t y = static_cast<int32_t>(f.dword());
+    const int32_t w = static_cast<int32_t>(f.dword());
+    const int32_t h = static_cast<int32_t>(f.dword());
+    return doc::PropertyValue::fromRect(gfx::Rect(x, y, w, h));
+  }
+  case 0x0011:
+  {
+    const uint32_t count = f.dword();
+    const uint16_t elemType = f.word();
+    doc::PropertiesList vec;
+    vec.reserve(std::min<uint32_t>(count, 4096));
+    for (uint32_t i = 0; i < count; ++i)
+    {
+      const uint16_t t = elemType ? elemType : f.word();
+      vec.push_back(readPropertyValue(f, t, depth + 1));
+    }
+    return doc::PropertyValue::fromVector(std::move(vec));
+  }
+  case 0x0012:
+    return doc::PropertyValue::fromMap(readPropertiesMap(f, depth + 1));
+  case 0x0013:
+  {
+    doc::UuidBytes uuid{};
+    f.require(16);
+    f.read(uuid.data(), 16);
+    return doc::PropertyValue::fromUuid(uuid);
+  }
+  default:
+    throw base::Exception("Unsupported ASE UserData property type 0x%04x.", type);
+  }
+}
+
+static uint16_t propertyTypeCode(const doc::PropertyValue& pv)
+{
+  const size_t idx = pv.data.index();
+  return idx == 0 ? 0 : uint16_t(idx);
+}
+
+static void writePropertyValue(std::vector<uint8_t>& out, const doc::PropertyValue& pv);
+
+static void writePropertiesMap(std::vector<uint8_t>& out, const doc::PropertiesMap& m)
+{
+  writeU32LE(out, uint32_t(m.size()));
+  for (const auto& [name, val] : m)
+  {
+    writeStrLE(out, name);
+    writeU16LE(out, propertyTypeCode(val));
+    writePropertyValue(out, val);
+  }
+}
+
+static void writePropertyValue(std::vector<uint8_t>& out, const doc::PropertyValue& pv)
+{
+  std::visit(
+      [&](const auto& v)
+      {
+        using T = std::decay_t<decltype(v)>;
+        if constexpr (std::is_same_v<T, std::monostate>)
+        {
+        }
+        else if constexpr (std::is_same_v<T, bool>)
+          out.push_back(v ? 1 : 0);
+        else if constexpr (std::is_same_v<T, int8_t>)
+          out.push_back(static_cast<uint8_t>(v));
+        else if constexpr (std::is_same_v<T, uint8_t>)
+          out.push_back(v);
+        else if constexpr (std::is_same_v<T, int16_t>)
+          writeU16LE(out, static_cast<uint16_t>(v));
+        else if constexpr (std::is_same_v<T, uint16_t>)
+          writeU16LE(out, v);
+        else if constexpr (std::is_same_v<T, int32_t>)
+          writeU32LE(out, static_cast<uint32_t>(v));
+        else if constexpr (std::is_same_v<T, uint32_t>)
+          writeU32LE(out, v);
+        else if constexpr (std::is_same_v<T, int64_t>)
+          writeU64LE(out, static_cast<uint64_t>(v));
+        else if constexpr (std::is_same_v<T, uint64_t>)
+          writeU64LE(out, v);
+        else if constexpr (std::is_same_v<T, doc::FixedProperty>)
+          writeU32LE(out, static_cast<uint32_t>(v.value));
+        else if constexpr (std::is_same_v<T, float>)
+        {
+          uint32_t bits = 0;
+          std::memcpy(&bits, &v, 4);
+          writeU32LE(out, bits);
+        }
+        else if constexpr (std::is_same_v<T, double>)
+        {
+          uint64_t bits = 0;
+          std::memcpy(&bits, &v, 8);
+          writeU64LE(out, bits);
+        }
+        else if constexpr (std::is_same_v<T, std::string>)
+          writeStrLE(out, v);
+        else if constexpr (std::is_same_v<T, gfx::Point>)
+        {
+          writeU32LE(out, static_cast<uint32_t>(v.x));
+          writeU32LE(out, static_cast<uint32_t>(v.y));
+        }
+        else if constexpr (std::is_same_v<T, gfx::Size>)
+        {
+          writeU32LE(out, static_cast<uint32_t>(v.w));
+          writeU32LE(out, static_cast<uint32_t>(v.h));
+        }
+        else if constexpr (std::is_same_v<T, gfx::Rect>)
+        {
+          writeU32LE(out, static_cast<uint32_t>(v.x));
+          writeU32LE(out, static_cast<uint32_t>(v.y));
+          writeU32LE(out, static_cast<uint32_t>(v.w));
+          writeU32LE(out, static_cast<uint32_t>(v.h));
+        }
+        else if constexpr (std::is_same_v<T, doc::PropertiesList>)
+        {
+          writeU32LE(out, uint32_t(v.size()));
+          writeU16LE(out, 0); // Heterogeneous element types
+          for (const auto& elem : v)
+          {
+            writeU16LE(out, propertyTypeCode(elem));
+            writePropertyValue(out, elem);
+          }
+        }
+        else if constexpr (std::is_same_v<T, doc::PropertiesMap>)
+          writePropertiesMap(out, v);
+        else if constexpr (std::is_same_v<T, doc::UuidBytes>)
+          out.insert(out.end(), v.begin(), v.end());
+      },
+      pv.data);
+}
+
+static void ase_file_read_user_data_chunk(AseReader& f, UserData* userData,
+                                          const std::map<uint32_t, std::string>& extNameById)
 {
   size_t flags = f.dword();
 
@@ -2162,9 +2567,28 @@ static void ase_file_read_user_data_chunk(AseReader& f, UserData* userData)
     int a = f.byte();
     userData->setColor(doc::rgba(r, g, b, a));
   }
+
+  if (flags & ASE_USER_DATA_FLAG_HAS_PROPERTIES)
+  {
+    const uint32_t totalBytes = f.dword();
+    (void)totalBytes;
+    const uint32_t mapCount = f.dword();
+    for (uint32_t mi = 0; mi < mapCount; ++mi)
+    {
+      const uint32_t keyId = f.dword();
+      std::string extKey;
+      if (keyId != 0)
+      {
+        auto it = extNameById.find(keyId);
+        extKey = (it != extNameById.end()) ? it->second : ("ext#" + std::to_string(keyId));
+      }
+      userData->properties(extKey) = readPropertiesMap(f, 0);
+    }
+  }
 }
 
-static void ase_file_write_user_data_chunk(FILE* f, ASE_FrameHeader* frame_header, const UserData* userData)
+static void ase_file_write_user_data_chunk(FILE* f, ASE_FrameHeader* frame_header, const UserData* userData,
+                                           const std::map<std::string, uint32_t>& extIdByName)
 {
   ChunkWriter chunk(f, frame_header, ASE_FILE_CHUNK_USER_DATA);
 
@@ -2173,6 +2597,8 @@ static void ase_file_write_user_data_chunk(FILE* f, ASE_FrameHeader* frame_heade
     flags |= ASE_USER_DATA_FLAG_HAS_TEXT;
   if (doc::rgba_geta(userData->color()))
     flags |= ASE_USER_DATA_FLAG_HAS_COLOR;
+  if (!userData->propertiesMaps().empty())
+    flags |= ASE_USER_DATA_FLAG_HAS_PROPERTIES;
   fputl(flags, f);
 
   if (flags & ASE_USER_DATA_FLAG_HAS_TEXT)
@@ -2184,6 +2610,26 @@ static void ase_file_write_user_data_chunk(FILE* f, ASE_FrameHeader* frame_heade
     fputc(doc::rgba_getg(userData->color()), f);
     fputc(doc::rgba_getb(userData->color()), f);
     fputc(doc::rgba_geta(userData->color()), f);
+  }
+
+  if (flags & ASE_USER_DATA_FLAG_HAS_PROPERTIES)
+  {
+    std::vector<uint8_t> body;
+    writeU32LE(body, uint32_t(userData->propertiesMaps().size()));
+    for (const auto& [extKey, props] : userData->propertiesMaps())
+    {
+      uint32_t keyId = 0;
+      if (!extKey.empty())
+      {
+        auto it = extIdByName.find(extKey);
+        if (it != extIdByName.end())
+          keyId = it->second;
+      }
+      writeU32LE(body, keyId);
+      writePropertiesMap(body, props);
+    }
+    fputl(uint32_t(4 + body.size()), f);
+    fwrite(body.data(), 1, body.size(), f);
   }
 }
 

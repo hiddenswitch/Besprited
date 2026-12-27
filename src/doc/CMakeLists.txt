@@ -15,6 +15,7 @@ add_library(doc-lib
   algorithm/rotsprite.cpp
   algorithm/shift_image.cpp
   algorithm/shrink_bounds.cpp
+  algorithm/skew_image.cpp
   anidir.cpp
   blend_funcs.cpp
   blend_mode.cpp
@@ -53,7 +54,7 @@ add_library(doc-lib
   mask_boundaries.cpp
   mask_io.cpp
   object.cpp
-  object.cpp
+  octree_map.cpp
   palette.cpp
   palette_io.cpp
   primitives.cpp
@@ -65,6 +66,7 @@ add_library(doc-lib
   sprites.cpp
   string_io.cpp
   subobjects_io.cpp
+  tileset.cpp
   user_data_io.cpp)
 
 # TODO Remove 'she' as dependency and move conversion_she.cpp/h files

@@ -12,6 +12,8 @@
 #include "app/cmd/set_frame_tag_range.h"
 #include "app/cmd/set_frame_tag_name.h"
 #include "app/cmd/set_frame_tag_color.h"
+#include "app/cmd/set_frame_tag_repeat.h"
+#include "app/cmd/slice_cmds.h"
 #include "app/cmd/set_layer_opacity.h"
 
 #include <algorithm>
@@ -457,7 +459,7 @@ static void applyScript(doc::Sprite* sprite, DocumentApi& api, Transaction& tx, 
       {
         auto* tag = tags[index];
         if (tag->repeat() != repeat)
-          throw std::runtime_error("Cannot change an existing repeat count");
+          tx.execute(new cmd::SetFrameTagRepeat(tag, repeat));
         if (tag->fromFrame() != from || tag->toFrame() != to)
           tx.execute(new cmd::SetFrameTagRange(tag, from, to));
         if (tag->name() != name)
@@ -466,6 +468,46 @@ static void applyScript(doc::Sprite* sprite, DocumentApi& api, Transaction& tx, 
           tx.execute(new cmd::SetFrameTagAniDir(tag, dir));
         if (tag->color() != tint)
           tx.execute(new cmd::SetFrameTagColor(tag, tint));
+      }
+    }
+    else if (op == "K")
+    {
+      const int index = number(-1, int(sprite->slices().size()) - 1);
+      const int x = number(-32768, 32767);
+      const int y = number(-32768, 32767);
+      const int w = number(1, 65535);
+      const int h = number(1, 65535);
+      const uint32_t flags = static_cast<uint32_t>(number(0, 3));
+      const int cx = number(0, 65535);
+      const int cy = number(0, 65535);
+      const int cw = number(0, 65535);
+      const int ch = number(0, 65535);
+      const int px = number(-32768, 32767);
+      const int py = number(-32768, 32767);
+      const std::string name = label();
+      doc::SliceKey key{};
+      key.frame = 0;
+      key.x = x;
+      key.y = y;
+      key.width = static_cast<uint32_t>(w);
+      key.height = static_cast<uint32_t>(h);
+      key.center = {static_cast<uint32_t>(cx), static_cast<uint32_t>(cy),
+                    static_cast<uint32_t>(cw), static_cast<uint32_t>(ch)};
+      key.pivot = {px, py};
+      if (index < 0)
+      {
+        doc::Slice s;
+        s.name = name;
+        s.flags = flags;
+        s.reserved = 0;
+        s.keys.push_back(key);
+        tx.execute(new cmd::AddSlice(sprite, std::move(s)));
+      }
+      else
+      {
+        if (sprite->slices()[size_t(index)].name != name)
+          tx.execute(new cmd::SetSliceName(sprite, size_t(index), name));
+        tx.execute(new cmd::SetSliceKey(sprite, size_t(index), key, flags));
       }
     }
     else if (op == "I")

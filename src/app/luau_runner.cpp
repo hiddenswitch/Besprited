@@ -455,6 +455,7 @@ local function makeBaseSprite(w, h, mode, mask)
     all = {},
     cels = {},
     tags = {},
+    slices = {},
     palettes = {},
     filename = input.name or "",
   }, { __index = spriteMethods })
@@ -536,6 +537,17 @@ function spriteMethods:newTag(a, b)
   }
   table.insert(self.tags, tag)
   return tag
+end
+function spriteMethods:newSlice(bounds)
+  local b = bounds and Rectangle(bounds) or Rectangle(0, 0, self.width, self.height)
+  local sl = {
+    name = "Slice",
+    bounds = b,
+    center = nil,
+    pivot = nil,
+  }
+  table.insert(self.slices, sl)
+  return sl
 end
 function spriteMethods:setPalette(p)
   self.palettes[1] = p
@@ -651,6 +663,17 @@ for _, a in ipairs(input.tags) do
   tag.aniDir = a.aniDir
   tag.color = unpackColor(a.color)
   tag.name = a.name
+end
+
+for _, a in ipairs(input.slices or {}) do
+  local sl = active:newSlice(Rectangle(a.x, a.y, a.width, a.height))
+  sl.name = a.name
+  if bit32.band(a.flags, 1) ~= 0 then
+    sl.center = Rectangle(a.cx, a.cy, a.cw, a.ch)
+  end
+  if bit32.band(a.flags, 2) ~= 0 then
+    sl.pivot = Point(a.px, a.py)
+  end
 end
 
 local appObj = {
@@ -779,6 +802,31 @@ for i, t in ipairs(active.tags) do
   local tint = pixelVal(t.color, false)
   if not a or start ~= a.from or stop ~= a.to or repeats ~= a.repeats or dir ~= a.aniDir or tint ~= a.color or t.name ~= a.name then
     emit("T", a and i - 1 or -1, start, stop, repeats, dir, tint, label(t.name))
+  end
+end
+
+for i, sl in ipairs(active.slices) do
+  local a = input.slices and input.slices[i]
+  local b = Rectangle(sl.bounds)
+  local x = int(b.x, -32768, 32767)
+  local y = int(b.y, -32768, 32767)
+  local w = int(b.width, 1, 65535)
+  local h = int(b.height, 1, 65535)
+  local flags = 0
+  local cx, cy, cw, ch = 0, 0, 0, 0
+  if sl.center then
+    flags = bit32.bor(flags, 1)
+    local c = Rectangle(sl.center)
+    cx, cy, cw, ch = int(c.x, 0, 65535), int(c.y, 0, 65535), int(c.width, 0, 65535), int(c.height, 0, 65535)
+  end
+  local px, py = 0, 0
+  if sl.pivot then
+    flags = bit32.bor(flags, 2)
+    local p = Point(sl.pivot)
+    px, py = int(p.x, -32768, 32767), int(p.y, -32768, 32767)
+  end
+  if not a or x ~= a.x or y ~= a.y or w ~= a.width or h ~= a.height or flags ~= a.flags or cx ~= a.cx or cy ~= a.cy or cw ~= a.cw or ch ~= a.ch or px ~= a.px or py ~= a.py or sl.name ~= a.name then
+    emit("K", a and i - 1 or -1, x, y, w, h, flags, cx, cy, cw, ch, px, py, label(sl.name))
   end
 end
 
@@ -955,6 +1003,43 @@ void pushInputTable(lua_State* L, const doc::Sprite* sprite, const LuauRequest& 
     lua_rawseti(L, -2, tagIdx++);
   }
   lua_setfield(L, -2, "tags");
+
+  // slices
+  lua_newtable(L);
+  int sliceIdx = 1;
+  for (const auto& s : sprite->slices())
+  {
+    lua_newtable(L);
+    lua_pushlstring(L, s.name.data(), s.name.size());
+    lua_setfield(L, -2, "name");
+    lua_pushinteger(L, int(s.flags));
+    lua_setfield(L, -2, "flags");
+    doc::SliceKey k{};
+    if (!s.keys.empty())
+      k = s.keys.front();
+    lua_pushinteger(L, k.x);
+    lua_setfield(L, -2, "x");
+    lua_pushinteger(L, k.y);
+    lua_setfield(L, -2, "y");
+    lua_pushinteger(L, int(k.width));
+    lua_setfield(L, -2, "width");
+    lua_pushinteger(L, int(k.height));
+    lua_setfield(L, -2, "height");
+    lua_pushinteger(L, int(k.center[0]));
+    lua_setfield(L, -2, "cx");
+    lua_pushinteger(L, int(k.center[1]));
+    lua_setfield(L, -2, "cy");
+    lua_pushinteger(L, int(k.center[2]));
+    lua_setfield(L, -2, "cw");
+    lua_pushinteger(L, int(k.center[3]));
+    lua_setfield(L, -2, "ch");
+    lua_pushinteger(L, k.pivot[0]);
+    lua_setfield(L, -2, "px");
+    lua_pushinteger(L, k.pivot[1]);
+    lua_setfield(L, -2, "py");
+    lua_rawseti(L, -2, sliceIdx++);
+  }
+  lua_setfield(L, -2, "slices");
 
   // cels (direct binary Luau buffer — zero hex encoding!)
   lua_newtable(L);

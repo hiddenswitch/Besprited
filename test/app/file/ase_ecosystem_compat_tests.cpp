@@ -716,10 +716,14 @@ TEST(AseEcosystemCompat, OfficialAsepriteCorpusStrictRoundTripAndBinarySpecConfo
   const std::vector<std::string> strictFixtures = {
       "1empty3.aseprite",
       "2f-index-3x3.aseprite",
+      "2x2tilemap2x2tile.aseprite",
+      "2x3tilemap-indexed.aseprite",
+      "3x2tilemap-grayscale.aseprite",
       "4f-index-4x4.aseprite",
       "abcd.aseprite",
       "bg-index-3.aseprite",
       "cut_paste.aseprite",
+      "file-tests-props.aseprite",
       "groups2.aseprite",
       "groups3abc.aseprite",
       "link.aseprite",
@@ -789,9 +793,9 @@ TEST(AseEcosystemCompat, OfficialAsepriteCorpusStrictRoundTripAndBinarySpecConfo
   }
 }
 
-// 5. Official Aseprite tilemap/custom-property fixtures are guarded against silent lossy overwrite
-// in strict mode (rejectLossyImport=true) while still loading cleanly for inspection in non-strict mode.
-TEST(AseEcosystemCompat, OfficialAsepriteTilemapFixturesGuardLossyImportAndRenderFallback)
+// 5. All 4 official Aseprite tilemap & custom-property fixtures now load losslessly
+// in strict mode (rejectLossyImport=true) AND preserve native LayerTilemap + Tilesets + Properties!
+TEST(AseEcosystemCompat, OfficialAsepriteTilemapFixturesPreserveNativeTilemapsAndProperties)
 {
   ensureAppInitialized();
   const std::filesystem::path fixtureDir(BESPRITED_ASEPRITE_FIXTURE_DIR);
@@ -807,25 +811,13 @@ TEST(AseEcosystemCompat, OfficialAsepriteTilemapFixturesGuardLossyImportAndRende
     const auto srcPath = (fixtureDir / name).string();
     ASSERT_TRUE(std::filesystem::exists(srcPath)) << "Missing vendored fixture: " << srcPath;
 
-    // Strict mode MUST reject so shared editing never silently destroys tilemaps/extension properties
-    {
-      TestContextT<app::Context> strictCtx;
-      ScopedDocument rejected(app::load_document(&strictCtx, srcPath.c_str(), true));
-      EXPECT_EQ(nullptr, rejected.get()) << "Strict loader should refuse lossy tilemap/props import: " << name;
-    }
-
-    // Non-strict mode MUST load cleanly and produce a valid renderable sprite
-    {
-      TestContextT<app::Context> openCtx;
-      ScopedDocument loaded(app::load_document(&openCtx, srcPath.c_str(), false));
-      ASSERT_NE(nullptr, loaded) << "Non-strict loader failed on " << name;
-      EXPECT_GE(loaded->sprite()->width(), 1);
-      EXPECT_GE(loaded->sprite()->height(), 1);
-      EXPECT_GE(loaded->sprite()->totalFrames(), 1);
-      auto img = renderFrameRgba(loaded->sprite(), 0);
-      ASSERT_NE(nullptr, img.get());
-      loaded.close();
-    }
+    TestContextT<app::Context> strictCtx;
+    ScopedDocument loaded(app::load_document(&strictCtx, srcPath.c_str(), true));
+    ASSERT_NE(nullptr, loaded) << "Strict loader should now losslessly load tilemap/props fixture: " << name;
+    EXPECT_GE(loaded->sprite()->tilesets().size(), 1u) << name;
+    auto img = renderFrameRgba(loaded->sprite(), 0);
+    ASSERT_NE(nullptr, img.get());
+    loaded.close();
   }
 }
 

@@ -80,8 +80,9 @@ public:
   bool isMovableHierarchy() const;
   bool isBrowsable() const;
 
-  bool isImage() const { return type() == ObjectType::LayerImage; }
+  bool isImage() const { return type() == ObjectType::LayerImage || type() == ObjectType::LayerTilemap; }
   bool isFolder() const { return type() == ObjectType::LayerFolder; }
+  bool isTilemap() const { return type() == ObjectType::LayerTilemap; }
 
   bool isBackground() const { return hasFlags(LayerFlags::Background); }
   bool isTransparent() const { return !hasFlags(LayerFlags::Background); }
@@ -141,6 +142,11 @@ class LayerImage : public Layer
 public:
   explicit LayerImage(Sprite* sprite);
   virtual ~LayerImage();
+
+protected:
+  LayerImage(ObjectType type, Sprite* sprite);
+
+public:
 
   virtual size_t getMemSize() const override;
 

@@ -15,13 +15,13 @@ cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \
   -DWITH_DESKTOP_INTEGRATION=OFF \
   "$@"
 
-cmake --build "$BUILD_DIR" --target besprited-document-server document_api_tests document_editing_scenarios_tests luau_runner_tests ase_format_tests ase_ecosystem_compat_tests render_tests sprite_tests scroll_pixels_tests
+cmake --build "$BUILD_DIR" --target besprited-document-server document_api_tests document_editing_scenarios_tests luau_runner_tests ase_format_tests ase_tilemap_tests ase_ecosystem_compat_tests tilemap_native_tests userdata_properties_tests slice_editing_tests ergonomics_and_dynamics_tests color_management_and_quantization_tests extra_formats_tests render_tests sprite_tests scroll_pixels_tests
 
 # Reset stale .gcda counters so the report reflects this run only.
 find "$BUILD_DIR" -name '*.gcda' -delete
 
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
-  ctest --test-dir "$BUILD_DIR" -R '(document_api|document_editing_scenarios|luau_runner|ase_format|ase_ecosystem_compat|render|sprite|scroll_pixels)_tests' --output-on-failure
+  ctest --test-dir "$BUILD_DIR" -R '(document_api|document_editing_scenarios|luau_runner|ase_format|ase_tilemap|ase_ecosystem_compat|tilemap_native|userdata_properties|slice_editing|ergonomics_and_dynamics|color_management_and_quantization|extra_formats|render|sprite|scroll_pixels)_tests' --output-on-failure
 
 WORKER="$BUILD_DIR/bin/besprited-document-server"
 if command -v python3 >/dev/null && python3 -c "import websockets" 2>/dev/null; then
@@ -34,9 +34,14 @@ for obj in \
   "$BUILD_DIR/src/app/CMakeFiles/app-lib.dir/document_engine.cpp.o" \
   "$BUILD_DIR/src/app/CMakeFiles/app-lib.dir/document_inspection.cpp.o" \
   "$BUILD_DIR/src/app/CMakeFiles/app-lib.dir/luau_runner.cpp.o" \
-  "$BUILD_DIR/src/app/CMakeFiles/app-lib.dir/file/ase_format.cpp.o"; do
+  "$BUILD_DIR/src/app/CMakeFiles/app-lib.dir/file/ase_format.cpp.o" \
+  "$BUILD_DIR/src/app/CMakeFiles/app-lib.dir/file/psd_format.cpp.o" \
+  "$BUILD_DIR/src/app/CMakeFiles/app-lib.dir/file/svg_format.cpp.o" \
+  "$BUILD_DIR/src/app/CMakeFiles/app-lib.dir/file/css_format.cpp.o" \
+  "$BUILD_DIR/src/doc/CMakeFiles/doc-lib.dir/tileset.cpp.o" \
+  "$BUILD_DIR/src/doc/CMakeFiles/doc-lib.dir/octree_map.cpp.o"; do
   if [ -f "${obj%.o}.o" ] && [ -f "${obj%.o}.gcno" ]; then
     echo "--- $(basename "$obj") ---"
-    (cd "$(dirname "$obj")" && gcov -b -n "$(basename "$obj")" | grep -A3 -E "File '.*(document_server|document_engine|document_inspection|luau_runner|ase_format)\.cpp'" || true)
+    (cd "$(dirname "$obj")" && gcov -b -n "$(basename "$obj")" | grep -A3 -E "File '.*(document_server|document_engine|document_inspection|luau_runner|ase_format|psd_format|svg_format|css_format|tileset|octree_map)\.cpp'" || true)
   fi
 done

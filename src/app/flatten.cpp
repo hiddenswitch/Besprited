@@ -65,6 +65,7 @@ static bool has_cels(const Layer* layer, frame_t frame)
   {
 
   case ObjectType::LayerImage:
+  case ObjectType::LayerTilemap:
     return (layer->cel(frame) ? true : false);
 
   case ObjectType::LayerFolder:

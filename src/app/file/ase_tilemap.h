@@ -8,9 +8,11 @@
 
 #include "doc/cel.h"
 #include "doc/frame.h"
+#include "doc/tileset.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <map>
 #include <memory>
 #include <vector>
@@ -26,13 +28,13 @@ namespace app
 class AseReader;
 class FileOp;
 
-// Converts the tilemaps of an .ase file into regular cel images. A tileset
-// may come after the cels which use it, so the cels are created with a
-// placeholder image and rasterize() draws them once the file has been read.
+// Reads, rasterizes, and writes native .aseprite tilemaps (0x2023 + 0x2005 type 3).
+// A tileset chunk may appear after cels referencing it, so cels store a placeholder
+// image until rasterize() binds both the native TilemapData and cached raster Image.
 class AseTilemaps
 {
 public:
-  void readTileset(AseReader& f, const doc::Sprite* sprite);
+  doc::Tileset* readTileset(AseReader& f, doc::Sprite* sprite);
 
   // Reads a "compressed tilemap" cel of a layer which uses "tilesetId".
   std::shared_ptr<doc::Cel> readCel(AseReader& f, doc::frame_t frame, uint32_t tilesetId, const doc::Sprite* sprite);
@@ -40,18 +42,12 @@ public:
   // Must be called when a cel gets its own copy of another cel's image.
   void addCopy(const doc::Cel* source, const doc::Cel* copy);
 
-  void rasterize(FileOp* fop, const doc::Sprite* sprite);
+  void rasterize(FileOp* fop, doc::Sprite* sprite);
+
+  static void writeTilesetPayload(FILE* f, const doc::Sprite* sprite, const doc::Tileset& tileset);
+  static void writeTilemapCelPayload(FILE* f, const doc::TilemapData& data);
 
 private:
-  struct Tileset
-  {
-    uint32_t tiles = 0;
-    int tileWidth = 0;
-    int tileHeight = 0;
-    bool zeroIsEmpty = false;
-    std::vector<uint8_t> pixels; // Empty if the tiles aren't in the file.
-  };
-
   struct Tilemap
   {
     uint32_t tilesetId;
@@ -62,12 +58,12 @@ private:
     uint32_t yFlipMask;
     uint32_t diagonalFlipMask;
     std::vector<uint8_t> compressed;
-    std::vector<doc::CelDataRef> targets; // Cel data which need the image
+    std::vector<doc::CelDataRef> targets; // Cel data which need the image + TilemapData
   };
 
-  doc::ImageRef render(FileOp* fop, const doc::Sprite* sprite, Tilemap& tilemap);
+  doc::ImageRef render(FileOp* fop, const doc::Sprite* sprite, Tilemap& tilemap, doc::TilemapData* outData);
 
-  std::map<uint32_t, Tileset> m_tilesets;
+  std::map<uint32_t, std::shared_ptr<doc::Tileset>> m_tilesets;
   std::vector<Tilemap> m_tilemaps;
   std::map<const doc::CelData*, std::size_t> m_tilemapOfData;
   uint64_t m_tilesetPixels = 0;

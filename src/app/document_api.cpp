@@ -250,6 +250,7 @@ void DocumentApi::moveFrameLayer(Layer* layer, frame_t frame, frame_t beforeFram
   {
 
   case ObjectType::LayerImage:
+  case ObjectType::LayerTilemap:
   {
     LayerImage* imglayer = static_cast<LayerImage*>(layer);
 

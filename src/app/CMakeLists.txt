@@ -87,6 +87,7 @@ set(file_formats
   file/ase_format.cpp
   file/ase_tilemap.cpp
   file/bmp_format.cpp
+  file/css_format.cpp
   file/extension_format.cpp
   file/fli_format.cpp
   file/gif_format.cpp
@@ -96,8 +97,10 @@ set(file_formats
   file/pixly_format.cpp
   file/png_codec.cpp
   file/png_format.cpp
+  file/psd_format.cpp
   file/qoi_format.cpp
   file/she_format.cpp
+  file/svg_format.cpp
   file/tga_format.cpp
   file/webp_format.cpp
 )
@@ -151,6 +154,8 @@ add_library(app-lib
   cmd/set_frame_tag_color.cpp
   cmd/set_frame_tag_name.cpp
   cmd/set_frame_tag_range.cpp
+  cmd/set_frame_tag_repeat.cpp
+  cmd/slice_cmds.cpp
   cmd/set_layer_blend_mode.cpp
   cmd/set_layer_flags.cpp
   cmd/set_layer_name.cpp
@@ -168,6 +173,7 @@ add_library(app-lib
   cmd/trim_cel.cpp
   cmd/unlink_cel.cpp
   cmd/with_cel.cpp
+  cmd/set_tile.cpp
   cmd/with_document.cpp
   cmd/with_frame_tag.cpp
   cmd/with_image.cpp
@@ -195,6 +201,7 @@ add_library(app-lib
   commands/cmd_clear_cel.cpp
   commands/cmd_close_file.cpp
   commands/cmd_color_quantization.cpp
+  commands/cmd_convert_layer.cpp
   commands/cmd_copy.cpp
   commands/cmd_copy_cel.cpp
   commands/cmd_copy_merged.cpp
@@ -209,6 +216,9 @@ add_library(app-lib
   commands/cmd_duplicate_view.cpp
   commands/cmd_exit.cpp
   commands/cmd_export_sprite_sheet.cpp
+  commands/cmd_ergonomics.cpp
+  commands/cmd_export_tileset.cpp
+  commands/cmd_slice_ops.cpp
   commands/cmd_export_video.cpp
   commands/cmd_eyedropper.cpp
   commands/cmd_fill.cpp
@@ -408,6 +418,7 @@ add_library(app-lib
   snap_to_grid.cpp
   thumbnail_generator.cpp
   tools/active_tool.cpp
+  tools/dynamics.cpp
   tools/ink_type.cpp
   tools/intertwine.cpp
   tools/pick_ink.cpp

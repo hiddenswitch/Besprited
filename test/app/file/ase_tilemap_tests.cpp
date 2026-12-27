@@ -285,8 +285,8 @@ TEST_F(AseTilemap, TilemapLayerBecomesImageLayerAndKeepsTheLayersAfterIt)
   EXPECT_EQ(3, loaded->cel(0)->x());
   EXPECT_EQ(4, loaded->cel(0)->y());
   EXPECT_EQ("56", loaded->draw(1));
-  ASSERT_EQ(1u, loaded->warnings.size());
-  EXPECT_TRUE(hasWarning(*loaded, "Tilemap layers were converted"));
+  ASSERT_EQ(0u, loaded->warnings.size());
+  EXPECT_TRUE(loaded->layer(0)->isTilemap());
 }
 
 TEST_F(AseTilemap, UnknownBlendModeFallsBackToNormal)
@@ -340,7 +340,7 @@ TEST_F(AseTilemap, OldEmptyTileIsUsedWithoutTheFlag)
   EXPECT_EQ("", loaded->error);
   ASSERT_NE(nullptr, loaded->document);
   EXPECT_EQ("99../99..", loaded->draw(0));
-  EXPECT_EQ(1u, loaded->warnings.size());
+  EXPECT_EQ(0u, loaded->warnings.size());
 }
 
 TEST_F(AseTilemap, TilesetMayFollowTheCels)

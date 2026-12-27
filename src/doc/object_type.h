@@ -22,6 +22,7 @@ enum class ObjectType
   CelData,
   LayerImage,
   LayerFolder,
+  LayerTilemap,
   Sprite,
   Document,
   FrameTag,

@@ -40,6 +40,7 @@ void ImagesCollector::collectFromLayer(Layer* layer, frame_t frame)
   {
 
   case ObjectType::LayerImage:
+  case ObjectType::LayerTilemap:
   {
     if (m_allFrames)
     {

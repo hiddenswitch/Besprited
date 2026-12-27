@@ -1487,6 +1487,7 @@ void Render::renderLayer(const Layer* layer, Image* image, const gfx::Clip& area
   {
 
   case ObjectType::LayerImage:
+  case ObjectType::LayerTilemap:
   {
     if ((!render_background && layer->isBackground()) || (!render_transparent && !layer->isBackground()))
       break;

@@ -10,7 +10,10 @@
 #include "base/shared_ptr.h"
 #include "doc/image_ref.h"
 #include "doc/object.h"
+#include "doc/tileset.h"
 #include "doc/with_user_data.h"
+
+#include <optional>
 
 namespace doc
 {
@@ -35,6 +38,12 @@ public:
   void setPosition(const gfx::Point& pos) { m_position = pos; }
   void setOpacity(int opacity) { m_opacity = opacity; }
 
+  bool hasTilemapData() const { return m_tilemapData.has_value(); }
+  const std::optional<TilemapData>& tilemapData() const { return m_tilemapData; }
+  std::optional<TilemapData>& tilemapData() { return m_tilemapData; }
+  void setTilemapData(TilemapData data) { m_tilemapData = std::move(data); }
+  void clearTilemapData() { m_tilemapData.reset(); }
+
   virtual size_t getMemSize() const override
   {
     ASSERT(m_image);
@@ -46,6 +55,7 @@ private:
   ImageRef m_image;
   gfx::Point m_position; // X/Y screen position
   int m_opacity;         // Opacity level
+  std::optional<TilemapData> m_tilemapData;
 };
 
 typedef base::SharedPtr<CelData> CelDataRef;

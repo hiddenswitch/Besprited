@@ -19,10 +19,14 @@ FIXTURES_DIR = HERE.parent / "test/app/file/fixtures/aseprite"
 STRICT_FIXTURES = [
     "1empty3.aseprite",
     "2f-index-3x3.aseprite",
+    "2x2tilemap2x2tile.aseprite",
+    "2x3tilemap-indexed.aseprite",
+    "3x2tilemap-grayscale.aseprite",
     "4f-index-4x4.aseprite",
     "abcd.aseprite",
     "bg-index-3.aseprite",
     "cut_paste.aseprite",
+    "file-tests-props.aseprite",
     "groups2.aseprite",
     "groups3abc.aseprite",
     "link.aseprite",
@@ -192,7 +196,7 @@ def main():
             assert ase_edited["frames"] == besprited_frames, f"Edited workflow render mismatch vs Aseprite on {name}"
 
         print(
-            f"Aseprite CLI differential suite passed: {len(STRICT_FIXTURES)}/16 official fixtures + "
+            f"Aseprite CLI differential suite passed: {len(STRICT_FIXTURES)}/20 official fixtures + "
             f"{len(workflows)} live editing workflows matched Aseprite pixel-for-pixel"
         )
 

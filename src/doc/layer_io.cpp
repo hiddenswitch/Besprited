@@ -18,6 +18,7 @@
 #include "doc/cel_io.h"
 #include "doc/image_io.h"
 #include "doc/layer.h"
+#include "doc/layer_tilemap.h"
 #include "doc/layer_io.h"
 #include "doc/sprite.h"
 #include "doc/string_io.h"
@@ -48,8 +49,11 @@ void write_layer(std::ostream& os, const Layer* layer)
   {
 
   case ObjectType::LayerImage:
+  case ObjectType::LayerTilemap:
   {
     const auto* imgLayer = static_cast<const LayerImage*>(layer);
+    if (layer->type() == ObjectType::LayerTilemap)
+      write32(os, static_cast<const LayerTilemap*>(layer)->tilesetIndex());
     CelConstIterator it, begin = imgLayer->getCelBegin();
     auto end = imgLayer->getCelEnd();
 
@@ -124,8 +128,18 @@ Layer* read_layer(std::istream& is, SubObjectsFromSprite* subObjects)
   {
 
   case ObjectType::LayerImage:
+  case ObjectType::LayerTilemap:
   {
-    auto* imgLayer = new LayerImage(subObjects->sprite());
+    LayerImage* imgLayer = nullptr;
+    if (static_cast<ObjectType>(layer_type) == ObjectType::LayerTilemap)
+    {
+      const uint32_t tsIndex = read32(is);
+      imgLayer = new LayerTilemap(subObjects->sprite(), tsIndex);
+    }
+    else
+    {
+      imgLayer = new LayerImage(subObjects->sprite());
+    }
 
     // Create layer
     layer.reset(imgLayer);

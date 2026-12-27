@@ -11,14 +11,18 @@
 #include "doc/cel_data.h"
 #include "doc/cel_list.h"
 #include "doc/color.h"
+#include "doc/color_space.h"
 #include "doc/frame.h"
 #include "doc/frame_tags.h"
 #include "doc/image_ref.h"
 #include "doc/layer_index.h"
 #include "doc/object.h"
 #include "doc/pixel_format.h"
+#include "doc/pixel_ratio.h"
 #include "doc/sprite_position.h"
 #include "doc/slice.h"
+#include "doc/tileset.h"
+#include "doc/user_data.h"
 #include "gfx/rect.h"
 
 #include <cstdint>
@@ -144,8 +148,49 @@ public:
   std::vector<uint8_t>& colorProfileBytes() { return m_colorProfileBytes; }
   const std::vector<uint8_t>& colorProfileBytes() const { return m_colorProfileBytes; }
 
+  const ColorSpace& colorSpace() const { return m_colorSpace; }
+  void setColorSpace(const ColorSpace& cs)
+  {
+    m_colorSpace = cs;
+    m_colorProfileBytes = cs.encodeAseChunk();
+  }
+
+  PixelRatio pixelRatio() const { return m_pixelRatio; }
+  void setPixelRatio(PixelRatio ratio) { m_pixelRatio = ratio; }
+
   std::vector<Slice>& slices() { return m_slices; }
   const std::vector<Slice>& slices() const { return m_slices; }
+
+  const UserData& userData() const { return m_userData; }
+  UserData& userData() { return m_userData; }
+  void setUserData(const UserData& ud) { m_userData = ud; }
+
+  std::vector<ExternalFileEntry>& externalFiles() { return m_externalFiles; }
+  const std::vector<ExternalFileEntry>& externalFiles() const { return m_externalFiles; }
+
+  std::vector<std::shared_ptr<Tileset>>& tilesets() { return m_tilesets; }
+  const std::vector<std::shared_ptr<Tileset>>& tilesets() const { return m_tilesets; }
+  Tileset* findTileset(uint32_t id) const
+  {
+    for (const auto& ts : m_tilesets)
+      if (ts && ts->id == id)
+        return ts.get();
+    return nullptr;
+  }
+  void addTileset(std::shared_ptr<Tileset> ts)
+  {
+    if (!ts)
+      return;
+    for (auto& existing : m_tilesets)
+    {
+      if (existing && existing->id == ts->id)
+      {
+        existing = std::move(ts);
+        return;
+      }
+    }
+    m_tilesets.push_back(std::move(ts));
+  }
 
   const FrameTags& frameTags() const { return m_frameTags; }
   FrameTags& frameTags() { return m_frameTags; }
@@ -191,6 +236,11 @@ private:
 
   std::vector<Slice> m_slices;
   std::vector<uint8_t> m_colorProfileBytes;
+  ColorSpace m_colorSpace;
+  PixelRatio m_pixelRatio;
+  UserData m_userData;
+  std::vector<ExternalFileEntry> m_externalFiles;
+  std::vector<std::shared_ptr<Tileset>> m_tilesets;
   FrameTags m_frameTags;
   uint32_t m_aseHeaderFlags = 1u;
 

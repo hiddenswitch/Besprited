@@ -28,7 +28,7 @@ Layer::Layer(ObjectType type, Sprite* sprite)
   , m_parent(nullptr)
   , m_flags(LayerFlags(static_cast<int>(LayerFlags::Visible) | static_cast<int>(LayerFlags::Editable)))
 {
-  ASSERT(type == ObjectType::LayerImage || type == ObjectType::LayerFolder);
+  ASSERT(type == ObjectType::LayerImage || type == ObjectType::LayerTilemap || type == ObjectType::LayerFolder);
 
   setName("Layer");
 }
@@ -197,7 +197,12 @@ std::shared_ptr<Cel> Layer::cel(frame_t frame) const
 // LayerImage class
 
 LayerImage::LayerImage(Sprite* sprite)
-  : Layer(ObjectType::LayerImage, sprite)
+  : LayerImage(ObjectType::LayerImage, sprite)
+{
+}
+
+LayerImage::LayerImage(ObjectType type, Sprite* sprite)
+  : Layer(type, sprite)
   , m_blendmode(BlendMode::NORMAL)
   , m_opacity(255)
 {
