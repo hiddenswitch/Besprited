@@ -161,13 +161,10 @@ protected:
   }
 };
 
-class LayerOpacityCommand : public Command
+class OpacityCommandBase : public Command
 {
 public:
-  LayerOpacityCommand()
-    : Command("LayerOpacity", "Layer Opacity", CmdRecordableFlag)
-  {
-  }
+  using Command::Command;
 
 protected:
   void onLoadParams(const Params& params) override
@@ -182,20 +179,7 @@ protected:
     return ctx->checkFlags(ContextFlags::ActiveDocumentIsWritable | ContextFlags::ActiveLayerIsImage);
   }
 
-  void onExecute(Context* ctx) override
-  {
-    ContextWriter writer(ctx);
-    auto* layer = dynamic_cast<doc::LayerImage*>(writer.layer());
-    if (!layer)
-      return;
-    const int target = std::clamp(m_hasOpacity ? m_opacity : (layer->opacity() + m_delta), 0, 255);
-    if (target == layer->opacity())
-      return;
-    Transaction tx(writer.context(), "Layer Opacity", ModifyDocument);
-    tx.execute(new cmd::SetLayerOpacity(layer, target));
-    tx.commit();
-    update_screen_for_document(writer.document());
-  }
+  int computeTarget(int current) const { return std::clamp(m_hasOpacity ? m_opacity : (current + m_delta), 0, 255); }
 
 private:
   bool m_hasOpacity = false;
@@ -203,34 +187,47 @@ private:
   int m_delta = 0;
 };
 
-class CelOpacityCommand : public Command
+class LayerOpacityCommand : public OpacityCommandBase
 {
 public:
-  CelOpacityCommand()
-    : Command("CelOpacity", "Cel Opacity", CmdRecordableFlag)
+  LayerOpacityCommand()
+    : OpacityCommandBase("LayerOpacity", "Layer Opacity", CmdRecordableFlag)
   {
   }
 
 protected:
-  void onLoadParams(const Params& params) override
+  void onExecute(Context* ctx) override
   {
-    m_hasOpacity = params.has_param("opacity");
-    m_opacity = m_hasOpacity ? params.get_as<int>("opacity") : 255;
-    m_delta = params.has_param("opacityDelta") ? params.get_as<int>("opacityDelta") : 0;
+    ContextWriter writer(ctx);
+    auto* layer = dynamic_cast<doc::LayerImage*>(writer.layer());
+    if (!layer)
+      return;
+    const int target = computeTarget(layer->opacity());
+    if (target == layer->opacity())
+      return;
+    Transaction tx(writer.context(), "Layer Opacity", ModifyDocument);
+    tx.execute(new cmd::SetLayerOpacity(layer, target));
+    tx.commit();
+    update_screen_for_document(writer.document());
+  }
+};
+
+class CelOpacityCommand : public OpacityCommandBase
+{
+public:
+  CelOpacityCommand()
+    : OpacityCommandBase("CelOpacity", "Cel Opacity", CmdRecordableFlag)
+  {
   }
 
-  bool onEnabled(Context* ctx) override
-  {
-    return ctx->checkFlags(ContextFlags::ActiveDocumentIsWritable | ContextFlags::ActiveLayerIsImage);
-  }
-
+protected:
   void onExecute(Context* ctx) override
   {
     ContextWriter writer(ctx);
     auto cel = writer.cel();
     if (!cel)
       return;
-    const int target = std::clamp(m_hasOpacity ? m_opacity : (cel->opacity() + m_delta), 0, 255);
+    const int target = computeTarget(cel->opacity());
     if (target == cel->opacity())
       return;
     Transaction tx(writer.context(), "Cel Opacity", ModifyDocument);
@@ -238,11 +235,6 @@ protected:
     tx.commit();
     update_screen_for_document(writer.document());
   }
-
-private:
-  bool m_hasOpacity = false;
-  int m_opacity = 255;
-  int m_delta = 0;
 };
 
 class ContiguousFillCommand : public Command

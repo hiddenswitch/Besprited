@@ -11,7 +11,6 @@ import re
 import secrets
 import sqlite3
 import struct
-import sys
 import tempfile
 import time
 import zlib
@@ -884,6 +883,7 @@ class Document(NativeWorker):
                     await publication
                     raise
             return {"revision": rev, "saved": self.saved}
+        raise ValueError("Unsupported read action")
 
     async def query(self, user, rights, r, authorized):
         # Take an immutable prefix under the writer lock, then let writes

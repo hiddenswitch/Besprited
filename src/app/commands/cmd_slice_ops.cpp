@@ -42,13 +42,96 @@ std::optional<size_t> findSliceIndex(const doc::Sprite* sprite, const std::strin
     return slices.size() - 1;
   return std::nullopt;
 }
+
+struct SliceGeometryParams
+{
+  int frame = -1;
+  bool hasBounds = false;
+  int x = 0, y = 0, w = 0, h = 0;
+  bool hasCenter = false;
+  int cx = 0, cy = 0, cw = 0, ch = 0;
+  bool hasPivot = false;
+  int px = 0, py = 0;
+
+  void load(const Params& params)
+  {
+    frame = params.has_param("frame") ? params.get_as<int>("frame") : -1;
+    hasBounds =
+        params.has_param("x") || params.has_param("y") || params.has_param("width") || params.has_param("height");
+    x = params.has_param("x") ? params.get_as<int>("x") : 0;
+    y = params.has_param("y") ? params.get_as<int>("y") : 0;
+    w = params.has_param("width") ? params.get_as<int>("width") : 0;
+    h = params.has_param("height") ? params.get_as<int>("height") : 0;
+    hasCenter = params.has_param("centerWidth") && params.has_param("centerHeight");
+    if (hasCenter)
+    {
+      cx = params.has_param("centerX") ? params.get_as<int>("centerX") : 0;
+      cy = params.has_param("centerY") ? params.get_as<int>("centerY") : 0;
+      cw = params.get_as<int>("centerWidth");
+      ch = params.get_as<int>("centerHeight");
+    }
+    hasPivot = params.has_param("pivotX") || params.has_param("pivotY");
+    if (hasPivot)
+    {
+      px = params.has_param("pivotX") ? params.get_as<int>("pivotX") : 0;
+      py = params.has_param("pivotY") ? params.get_as<int>("pivotY") : 0;
+    }
+  }
+
+  bool hasAny() const { return hasBounds || hasCenter || hasPivot; }
+
+  void applyTo(doc::SliceKey& key, uint32_t& flags, bool forceBounds, const doc::Sprite* sprite) const
+  {
+    if (forceBounds || hasBounds)
+    {
+      key.x = x;
+      key.y = y;
+      if (w > 0)
+        key.width = static_cast<uint32_t>(w);
+      else if (forceBounds)
+        key.width = static_cast<uint32_t>(sprite->width());
+      if (h > 0)
+        key.height = static_cast<uint32_t>(h);
+      else if (forceBounds)
+        key.height = static_cast<uint32_t>(sprite->height());
+    }
+    if (hasCenter)
+    {
+      flags |= 1u;
+      key.center = {static_cast<uint32_t>(std::max(0, cx)), static_cast<uint32_t>(std::max(0, cy)),
+                    static_cast<uint32_t>(std::max(0, cw)), static_cast<uint32_t>(std::max(0, ch))};
+    }
+    if (hasPivot)
+    {
+      flags |= 2u;
+      key.pivot = {px, py};
+    }
+  }
+};
+
+class SliceCommandBase : public Command
+{
+public:
+  using Command::Command;
+
+protected:
+  bool onEnabled(Context* ctx) override { return ctx->checkFlags(ContextFlags::ActiveDocumentIsWritable); }
+  void loadTarget(const Params& params)
+  {
+    m_name = params.get("name");
+    m_index = params.has_param("index") ? params.get_as<int>("index") : -1;
+  }
+
+  std::string m_name;
+  int m_index = -1;
+};
 } // namespace
 
-class NewSliceCommand : public Command
+class NewSliceCommand : public SliceCommandBase
 {
 public:
   NewSliceCommand()
-    : Command("NewSlice", "New Slice", CmdRecordableFlag)
+    : SliceCommandBase("NewSlice", "New Slice", CmdRecordableFlag)
   {
   }
 
@@ -56,30 +139,7 @@ protected:
   void onLoadParams(const Params& params) override
   {
     m_name = params.get("name");
-    m_x = params.has_param("x") ? params.get_as<int>("x") : 0;
-    m_y = params.has_param("y") ? params.get_as<int>("y") : 0;
-    m_w = params.has_param("width") ? params.get_as<int>("width") : 0;
-    m_h = params.has_param("height") ? params.get_as<int>("height") : 0;
-    m_frame = params.has_param("frame") ? params.get_as<int>("frame") : -1;
-    m_hasCenter = params.has_param("centerWidth") && params.has_param("centerHeight");
-    if (m_hasCenter)
-    {
-      m_cx = params.has_param("centerX") ? params.get_as<int>("centerX") : 0;
-      m_cy = params.has_param("centerY") ? params.get_as<int>("centerY") : 0;
-      m_cw = params.get_as<int>("centerWidth");
-      m_ch = params.get_as<int>("centerHeight");
-    }
-    m_hasPivot = params.has_param("pivotX") || params.has_param("pivotY");
-    if (m_hasPivot)
-    {
-      m_px = params.has_param("pivotX") ? params.get_as<int>("pivotX") : 0;
-      m_py = params.has_param("pivotY") ? params.get_as<int>("pivotY") : 0;
-    }
-  }
-
-  bool onEnabled(Context* ctx) override
-  {
-    return ctx->checkFlags(ContextFlags::ActiveDocumentIsWritable);
+    m_geom.load(params);
   }
 
   void onExecute(Context* ctx) override
@@ -91,20 +151,12 @@ protected:
 
     doc::Slice s;
     s.name = m_name.empty() ? ("Slice " + std::to_string(sprite->slices().size() + 1)) : m_name;
-    s.flags = (m_hasCenter ? 1u : 0u) | (m_hasPivot ? 2u : 0u);
+    s.flags = 0u;
     s.reserved = 0u;
 
-    doc::SliceKey key;
-    key.frame = static_cast<uint32_t>(m_frame >= 0 ? m_frame : int(writer.frame()));
-    key.x = m_x;
-    key.y = m_y;
-    key.width = static_cast<uint32_t>(m_w > 0 ? m_w : sprite->width());
-    key.height = static_cast<uint32_t>(m_h > 0 ? m_h : sprite->height());
-    if (m_hasCenter)
-      key.center = {static_cast<uint32_t>(std::max(0, m_cx)), static_cast<uint32_t>(std::max(0, m_cy)),
-                    static_cast<uint32_t>(std::max(0, m_cw)), static_cast<uint32_t>(std::max(0, m_ch))};
-    if (m_hasPivot)
-      key.pivot = {m_px, m_py};
+    doc::SliceKey key{};
+    key.frame = static_cast<uint32_t>(m_geom.frame >= 0 ? m_geom.frame : int(writer.frame()));
+    m_geom.applyTo(key, s.flags, true, sprite);
     s.keys.push_back(key);
 
     Transaction tx(writer.context(), "New Slice", ModifyDocument);
@@ -113,33 +165,19 @@ protected:
   }
 
 private:
-  std::string m_name;
-  int m_x = 0, m_y = 0, m_w = 0, m_h = 0, m_frame = -1;
-  bool m_hasCenter = false;
-  int m_cx = 0, m_cy = 0, m_cw = 0, m_ch = 0;
-  bool m_hasPivot = false;
-  int m_px = 0, m_py = 0;
+  SliceGeometryParams m_geom;
 };
 
-class DuplicateSliceCommand : public Command
+class DuplicateSliceCommand : public SliceCommandBase
 {
 public:
   DuplicateSliceCommand()
-    : Command("DuplicateSlice", "Duplicate Slice", CmdRecordableFlag)
+    : SliceCommandBase("DuplicateSlice", "Duplicate Slice", CmdRecordableFlag)
   {
   }
 
 protected:
-  void onLoadParams(const Params& params) override
-  {
-    m_name = params.get("name");
-    m_index = params.has_param("index") ? params.get_as<int>("index") : -1;
-  }
-
-  bool onEnabled(Context* ctx) override
-  {
-    return ctx->checkFlags(ContextFlags::ActiveDocumentIsWritable);
-  }
+  void onLoadParams(const Params& params) override { loadTarget(params); }
 
   void onExecute(Context* ctx) override
   {
@@ -154,31 +192,18 @@ protected:
     tx.execute(new cmd::AddSlice(sprite, std::move(copy), *idx + 1));
     tx.commit();
   }
-
-private:
-  std::string m_name;
-  int m_index = -1;
 };
 
-class RemoveSliceCommand : public Command
+class RemoveSliceCommand : public SliceCommandBase
 {
 public:
   RemoveSliceCommand()
-    : Command("RemoveSlice", "Remove Slice", CmdRecordableFlag)
+    : SliceCommandBase("RemoveSlice", "Remove Slice", CmdRecordableFlag)
   {
   }
 
 protected:
-  void onLoadParams(const Params& params) override
-  {
-    m_name = params.get("name");
-    m_index = params.has_param("index") ? params.get_as<int>("index") : -1;
-  }
-
-  bool onEnabled(Context* ctx) override
-  {
-    return ctx->checkFlags(ContextFlags::ActiveDocumentIsWritable);
-  }
+  void onLoadParams(const Params& params) override { loadTarget(params); }
 
   void onExecute(Context* ctx) override
   {
@@ -191,51 +216,22 @@ protected:
     tx.execute(new cmd::RemoveSlice(sprite, *idx));
     tx.commit();
   }
-
-private:
-  std::string m_name;
-  int m_index = -1;
 };
 
-class SlicePropertiesCommand : public Command
+class SlicePropertiesCommand : public SliceCommandBase
 {
 public:
   SlicePropertiesCommand()
-    : Command("SliceProperties", "Slice Properties", CmdRecordableFlag)
+    : SliceCommandBase("SliceProperties", "Slice Properties", CmdRecordableFlag)
   {
   }
 
 protected:
   void onLoadParams(const Params& params) override
   {
-    m_name = params.get("name");
+    loadTarget(params);
     m_newName = params.get("newName");
-    m_index = params.has_param("index") ? params.get_as<int>("index") : -1;
-    m_frame = params.has_param("frame") ? params.get_as<int>("frame") : -1;
-    m_hasBounds = params.has_param("x") || params.has_param("y") || params.has_param("width") || params.has_param("height");
-    m_x = params.has_param("x") ? params.get_as<int>("x") : 0;
-    m_y = params.has_param("y") ? params.get_as<int>("y") : 0;
-    m_w = params.has_param("width") ? params.get_as<int>("width") : 0;
-    m_h = params.has_param("height") ? params.get_as<int>("height") : 0;
-    m_hasCenter = params.has_param("centerWidth") && params.has_param("centerHeight");
-    if (m_hasCenter)
-    {
-      m_cx = params.has_param("centerX") ? params.get_as<int>("centerX") : 0;
-      m_cy = params.has_param("centerY") ? params.get_as<int>("centerY") : 0;
-      m_cw = params.get_as<int>("centerWidth");
-      m_ch = params.get_as<int>("centerHeight");
-    }
-    m_hasPivot = params.has_param("pivotX") || params.has_param("pivotY");
-    if (m_hasPivot)
-    {
-      m_px = params.has_param("pivotX") ? params.get_as<int>("pivotX") : 0;
-      m_py = params.has_param("pivotY") ? params.get_as<int>("pivotY") : 0;
-    }
-  }
-
-  bool onEnabled(Context* ctx) override
-  {
-    return ctx->checkFlags(ContextFlags::ActiveDocumentIsWritable);
+    m_geom.load(params);
   }
 
   void onExecute(Context* ctx) override
@@ -251,56 +247,28 @@ protected:
     if (!m_newName.empty() && m_newName != cur.name)
       tx.execute(new cmd::SetSliceName(sprite, *idx, m_newName));
 
-    if (m_hasBounds || m_hasCenter || m_hasPivot)
+    if (m_geom.hasAny())
     {
-      const uint32_t frame = static_cast<uint32_t>(m_frame >= 0 ? m_frame : int(writer.frame()));
+      const uint32_t frame = static_cast<uint32_t>(m_geom.frame >= 0 ? m_geom.frame : int(writer.frame()));
       doc::SliceKey key{};
-      key.frame = frame;
       if (!cur.keys.empty())
       {
         key = cur.keys.front();
-        key.frame = frame;
         for (const auto& k : cur.keys)
           if (k.frame == frame)
             key = k;
       }
-      if (m_hasBounds)
-      {
-        key.x = m_x;
-        key.y = m_y;
-        if (m_w > 0)
-          key.width = static_cast<uint32_t>(m_w);
-        if (m_h > 0)
-          key.height = static_cast<uint32_t>(m_h);
-      }
+      key.frame = frame;
       uint32_t flags = cur.flags;
-      if (m_hasCenter)
-      {
-        flags |= 1u;
-        key.center = {static_cast<uint32_t>(std::max(0, m_cx)), static_cast<uint32_t>(std::max(0, m_cy)),
-                      static_cast<uint32_t>(std::max(0, m_cw)), static_cast<uint32_t>(std::max(0, m_ch))};
-      }
-      if (m_hasPivot)
-      {
-        flags |= 2u;
-        key.pivot = {m_px, m_py};
-      }
+      m_geom.applyTo(key, flags, false, sprite);
       tx.execute(new cmd::SetSliceKey(sprite, *idx, key, flags));
     }
     tx.commit();
   }
 
 private:
-  std::string m_name;
   std::string m_newName;
-  int m_index = -1;
-  int m_frame = -1;
-  bool m_hasBounds = false;
-  int m_x = 0, m_y = 0, m_w = 0, m_h = 0;
-  bool m_hasCenter = false;
-  int m_cx = 0, m_cy = 0, m_cw = 0, m_ch = 0;
-  bool m_hasPivot = false;
-  int m_px = 0, m_py = 0;
+  SliceGeometryParams m_geom;
 };
 
 std::unique_ptr<Command> CommandFactory::createNewSliceCommand()
