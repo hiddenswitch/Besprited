@@ -645,3 +645,151 @@ TEST(DocumentEditingScenarios, TimeTravelReplayMatchesEveryHistoricalSnapshot)
 
   removeIfExists(basePath);
 }
+
+TEST(DocumentEditingScenarios, WorkshopJsonEscapeLayerResolutionAndPaintValidation)
+{
+  ensureAppInitialized();
+
+  // Exercise every escape branch in escapeWorkshopJsonString
+  const std::string raw = std::string("\"\\\b\f\n\r\t") + char(0x01) + char(0x1f) + "ok";
+  EXPECT_EQ("\\\"\\\\\\b\\f\\n\\r\\t\\u0001\\u001fok", escapeWorkshopJsonString(raw));
+
+  TestContextT<app::Context> ctx;
+  DocumentPtr doc(static_cast<app::Document*>(ctx.documents().add(8, 8, ColorMode::RGB)));
+  Sprite* sprite = doc->sprite();
+  Layer* base = sprite->layer(0);
+
+  EXPECT_EQ(base, resolveWorkshopTargetLayer(sprite, base, -1, ""));
+  EXPECT_EQ(base, resolveWorkshopTargetLayer(sprite, nullptr, 0, ""));
+  EXPECT_EQ(base, resolveWorkshopTargetLayer(sprite, nullptr, -1, base->fullPath()));
+  EXPECT_THROW((void)resolveWorkshopTargetLayer(sprite, base, -1, "NoSuch/Layer"), std::runtime_error);
+  EXPECT_THROW((void)resolveWorkshopTargetLayer(sprite, base, 99, ""), std::runtime_error);
+
+  // readPaintRequest validation matrix + legacy format
+  for (const char* bad : {
+           "",
+           "V4 0 0\n",
+           "V4 0 65\n",
+           "V4 0 1\n0 0\n",
+           "V4 0 3\n0 16384\n\n",
+           "V4 0 1\n0 1\n\nabc",
+           "V4 0 1\n0 1\n\n99999999999999999999 0 0 0\n",
+           "V4 0 1\n0 1\n\n0 0 1 2\n",
+           "V4 0 1\n0 1\n\n0 0 1 0 trailing\n",
+           "0 0 0\n",
+           "0 0 1\n\nbad",
+       })
+  {
+    std::istringstream in(bad);
+    EXPECT_THROW((void)readPaintRequest(in), std::runtime_error) << "Expected error for: " << bad;
+  }
+
+  // Valid legacy format with CRLF line endings
+  {
+    std::istringstream in("0 0 1\r\nLayer 1\r\n2 3 4294967295\n");
+    const auto req = readPaintRequest(in);
+    EXPECT_FALSE(req.nativePixels);
+    EXPECT_EQ(0, req.frame);
+    ASSERT_EQ(1u, req.batches.size());
+    EXPECT_EQ("Layer 1", req.batches[0].layerPath);
+    ASSERT_EQ(1u, req.batches[0].pixels.size());
+    EXPECT_EQ(2, req.batches[0].pixels[0].x);
+    EXPECT_EQ(3, req.batches[0].pixels[0].y);
+  }
+
+  doc->close();
+}
+
+TEST(DocumentEditingScenarios, InspectFolderSubtreeFilteringGrayscaleAndGroupOpacity)
+{
+  ensureAppInitialized();
+
+  // 1. Nested folder hierarchy with group opacity/blend mode + onlyLayers/includeLayers/excludeLayers
+  TestContextT<app::Context> ctx;
+  DocumentPtr doc(static_cast<app::Document*>(ctx.documents().add(8, 8, ColorMode::RGB)));
+  Sprite* sprite = doc->sprite();
+  auto* bg = static_cast<LayerImage*>(sprite->layer(0));
+  bg->setName("BG");
+  put_pixel(bg->cel(0)->image(), 1, 1, rgba(20, 40, 60, 255));
+
+  auto* group = new LayerFolder(sprite);
+  group->setName("Char");
+  group->setOpacity(128);
+  group->setBlendMode(BlendMode::MULTIPLY);
+  sprite->folder()->addLayer(group);
+  sprite->setAseHeaderFlags(3u);
+
+  auto* subVis = new LayerFolder(sprite);
+  subVis->setName("VisibleSub");
+  group->addLayer(subVis);
+
+  auto* body = new LayerImage(sprite);
+  body->setName("Body");
+  auto bodyImg = ImageRef(Image::create(IMAGE_RGB, 8, 8));
+  bodyImg->clear(0);
+  put_pixel(bodyImg.get(), 2, 2, rgba(200, 100, 50, 255));
+  body->addCel(std::make_shared<Cel>(0, bodyImg));
+  subVis->addLayer(body);
+
+  auto* subHidden = new LayerFolder(sprite);
+  subHidden->setName("HiddenSub");
+  subHidden->setVisible(false);
+  group->addLayer(subHidden);
+
+  auto* secret = new LayerImage(sprite);
+  secret->setName("Secret");
+  auto secretImg = ImageRef(Image::create(IMAGE_RGB, 8, 8));
+  secretImg->clear(0);
+  put_pixel(secretImg.get(), 3, 3, rgba(255, 0, 255, 255));
+  secret->addCel(std::make_shared<Cel>(0, secretImg));
+  subHidden->addLayer(secret);
+
+  // onlyLayers targeting a LayerFolder enables visible subtree & respects hidden subfolder
+  {
+    std::istringstream q(R"({"frame":0,"onlyLayers":["Char"],"samples":[{"x":2,"y":2},{"x":3,"y":3}]})");
+    const auto [json, rgbaBytes] = DocumentEngine::inspect(sprite, body, 0, q);
+    EXPECT_FALSE(json.empty());
+    EXPECT_EQ(size_t(8 * 8 * 4), rgbaBytes.size());
+    // Secret pixel (3,3) is under HiddenSub so must remain transparent
+    const size_t secOff = (3 * 8 + 3) * 4;
+    EXPECT_EQ(0u, rgbaBytes[secOff + 3]);
+    // Body pixel (2,2) is visible under group opacity 128
+    const size_t bodyOff = (2 * 8 + 2) * 4;
+    EXPECT_GT(rgbaBytes[bodyOff + 3], 0u);
+  }
+
+  // includeLayers targeting a LayerFolder + excludeLayers
+  group->setVisible(false);
+  {
+    std::istringstream q(R"({"frame":0,"includeLayers":["Char"],"excludeLayers":["BG"]})");
+    const auto [json, rgbaBytes] = DocumentEngine::inspect(sprite, body, 0, q);
+    EXPECT_FALSE(json.empty());
+    EXPECT_EQ(0u, rgbaBytes[(1 * 8 + 1) * 4 + 3]); // BG excluded
+    EXPECT_GT(rgbaBytes[(2 * 8 + 2) * 4 + 3], 0u); // Char/VisibleSub/Body included
+  }
+
+  // Missing layer errors in onlyLayers and includeLayers
+  {
+    std::istringstream q1(R"({"frame":0,"onlyLayers":["DoesNotExist"]})");
+    EXPECT_THROW((void)DocumentEngine::inspect(sprite, body, 0, q1), std::runtime_error);
+    std::istringstream q2(R"({"frame":0,"includeLayers":["DoesNotExist"]})");
+    EXPECT_THROW((void)DocumentEngine::inspect(sprite, body, 0, q2), std::runtime_error);
+  }
+  doc->close();
+
+  // 2. Grayscale sprite inspection (covers IMAGE_GRAYSCALE in sampleImageAsRgba)
+  DocumentPtr grayDoc(static_cast<app::Document*>(ctx.documents().add(4, 4, ColorMode::GRAYSCALE)));
+  Sprite* gs = grayDoc->sprite();
+  put_pixel(gs->layer(0)->cel(0)->image(), 1, 1, graya(180, 255));
+  {
+    std::istringstream q(R"({"frame":0,"samples":[{"x":1,"y":1}]})");
+    const auto [json, rgbaBytes] = DocumentEngine::inspect(gs, gs->layer(0), 0, q);
+    EXPECT_FALSE(json.empty());
+    const size_t off = (1 * 4 + 1) * 4;
+    EXPECT_EQ(180u, rgbaBytes[off + 0]);
+    EXPECT_EQ(180u, rgbaBytes[off + 1]);
+    EXPECT_EQ(180u, rgbaBytes[off + 2]);
+    EXPECT_EQ(255u, rgbaBytes[off + 3]);
+  }
+  grayDoc->close();
+}

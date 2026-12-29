@@ -304,3 +304,43 @@ TEST(LuauRunner, IndexedDrawSpriteShrinkBoundsValidationAndWallTimeout)
   slowReq.limits.maxWallMs = 2;
   EXPECT_THROW(runLuauDrawingScript(sprite, slowReq), std::runtime_error);
 }
+
+// 7. Snapshot pixel budget, command stream byte budget, and 2048-byte error message truncation.
+TEST(LuauRunner, SnapshotBudgetPlanBudgetAndErrorTruncation)
+{
+  ensureAppInitialized();
+  TestContextT<app::Context> ctx;
+  ScopedDocument doc(static_cast<app::Document*>(ctx.documents().add(8, 8, ColorMode::RGB)));
+  Sprite* sprite = doc->sprite();
+
+  // Tight snapshot pixel budget (< 8*8=64)
+  {
+    LuauRequest req;
+    req.source = "return";
+    req.limits.maxImagePixels = 16;
+    EXPECT_THROW((void)runLuauDrawingScript(sprite, req), std::runtime_error);
+  }
+
+  // Tight command stream budget
+  {
+    LuauRequest req;
+    req.source = "app.activeImage:drawPixel(1, 1, Color(255, 0, 0, 255))";
+    req.limits.maxPlanBytes = 4;
+    EXPECT_THROW((void)runLuauDrawingScript(sprite, req), std::runtime_error);
+  }
+
+  // Error message longer than 2048 bytes is truncated to 2048 bytes
+  {
+    LuauRequest req;
+    req.source = "error(string.rep('X', 3000))";
+    try
+    {
+      (void)runLuauDrawingScript(sprite, req);
+      FAIL() << "Expected script error";
+    }
+    catch (const std::runtime_error& e)
+    {
+      EXPECT_EQ(size_t(2048), std::string(e.what()).size());
+    }
+  }
+}

@@ -1132,6 +1132,216 @@ async def run_protocol_validation_and_worker_edge_tests(worker: str):
         print("Protocol validation, probe healthcheck, Luau slice/error & worker edge tests passed")
 
 
+async def run_recover_telemetry_and_managed_failure_tests(worker: str):
+    """Cover recover.py validation/corruption branches, telemetry.py error span, and managed.py failed launch."""
+    import shutil
+    import sqlite3
+    from contextlib import closing
+    import recover
+    from telemetry import request_trace, worker_trace
+
+    # 1. telemetry.py: invalid carrier passthrough + unknown action/rpc + worker_trace exception marking
+    req_none = {"_otel": {"traceparent": "invalid"}}
+    with request_trace(req_none, "doc", "status") as finish:
+        assert finish({"ok": True}) == {"ok": True}
+
+    tp = "00-" + ("a" * 32) + "-" + ("b" * 16) + "-01"
+    req_ok = {"_otel": {"traceparent": tp}, "pixels": [[0, 0, 0, 1]]}
+    with request_trace(req_ok, "doc", "not-an-action") as finish:
+        try:
+            with worker_trace("unknown-rpc arg"):
+                raise RuntimeError("simulated worker boom")
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("Expected RuntimeError from worker_trace")
+        resp = finish({"error": "failed"})
+    spans = resp["_otel"]
+    assert spans[0]["name"] == "besprited.document.unknown" and spans[0]["error"] is True
+    assert spans[1]["name"] == "besprited.worker.unknown" and spans[1]["error"] is True
+
+    # 2. recover.py: happy path backup/restore + every error/corruption validation branch
+    with tempfile.TemporaryDirectory(prefix="besprited-recover-edge-") as td:
+        root = Path(td)
+        art = root / "hero.aseprite"
+        art.write_bytes(blank(8, 8))
+        state_dir = root / "state"
+        doc_dir = state_dir / digest(b"hero")
+        doc = Document(worker, art, doc_dir)
+        try:
+            await doc.start()
+            await doc.request(
+                "alice",
+                ["read", "edit", "export"],
+                {
+                    "id": "rec-paint-1",
+                    "action": "paint",
+                    "generation": doc.generation,
+                    "base": 0,
+                    "frame": 0,
+                    "native": False,
+                    "pixels": [[0, 1, 1, pack_rgba(12, 34, 56)]],
+                },
+            )
+            await doc.request(
+                "alice",
+                ["read", "edit", "export"],
+                {"id": "rec-save-1", "action": "save", "generation": doc.generation, "expectedRevision": 1},
+            )
+        finally:
+            await doc.shutdown()
+
+        # Happy path backup & restore
+        bak_dir = root / "backup"
+        manifest = await recover.backup(Path(worker), state_dir, "hero", bak_dir)
+        assert manifest["version"] == 1 and manifest["revision"] == 1
+        restored = await recover.restore(Path(worker), bak_dir, root / "restore")
+        assert restored["revision"] == 1 and Path(restored["path"]).is_file()
+
+        # Missing document ID
+        try:
+            recover.journal(state_dir, "")
+        except ValueError as err:
+            assert "Missing document ID" in str(err)
+        else:
+            raise AssertionError("Expected Missing document ID")
+
+        # Non-regular journal (missing & symlink)
+        sym = root / "sym.db"
+        sym.symlink_to(bak_dir / "journal.db")
+        for bad_src in (root / "nope.db", sym):
+            try:
+                recover.snapshot(bad_src, root / "snap-out.db")
+            except ValueError as err:
+                assert "regular journal" in str(err)
+            else:
+                raise AssertionError(f"Expected regular journal error for {bad_src}")
+
+        # Corrupt journal (not valid SQLite)
+        corrupt = root / "corrupt.db"
+        corrupt.write_bytes(b"not-a-sqlite-file")
+        try:
+            recover.prepare(corrupt, root / "prep-corrupt")
+        except (ValueError, sqlite3.DatabaseError):
+            pass
+        else:
+            raise AssertionError("Expected corrupt journal failure")
+
+        # Invalid document filename in original table
+        bad_name_db = root / "bad_name.db"
+        shutil.copyfile(bak_dir / "journal.db", bad_name_db)
+        with closing(sqlite3.connect(bad_name_db)) as db, db:
+            db.execute("UPDATE original SET source='/tmp/evil.png'")
+        try:
+            recover.prepare(bad_name_db, root / "prep-name")
+        except ValueError as err:
+            assert "Invalid document filename" in str(err)
+        else:
+            raise AssertionError("Expected Invalid document filename")
+
+        # Inconsistent journal receipt (tampered author)
+        bad_receipt_db = root / "bad_receipt.db"
+        shutil.copyfile(bak_dir / "journal.db", bad_receipt_db)
+        with closing(sqlite3.connect(bad_receipt_db)) as db, db:
+            db.execute("UPDATE edits SET author='mallory' WHERE rev=1")
+        try:
+            recover.prepare(bad_receipt_db, root / "prep-receipt")
+        except ValueError as err:
+            assert "Inconsistent journal receipt" in str(err)
+        else:
+            raise AssertionError("Expected Inconsistent journal receipt")
+
+        # Missing exported revision
+        no_exp_db = root / "no_exp.db"
+        shutil.copyfile(bak_dir / "journal.db", no_exp_db)
+        with closing(sqlite3.connect(no_exp_db)) as db, db:
+            db.execute("DELETE FROM exports")
+        try:
+            recover.prepare(no_exp_db, root / "prep-noexp")
+        except ValueError as err:
+            assert "Missing exported revision" in str(err)
+        else:
+            raise AssertionError("Expected Missing exported revision")
+
+        # Journal checksum mismatch & identity mismatch in replay()
+        try:
+            await recover.replay(
+                Path(worker),
+                bak_dir / "journal.db",
+                "hero",
+                root / "rep-ck",
+                expected={**manifest, "journalHash": "0" * 64},
+            )
+        except ValueError as err:
+            assert "Journal checksum mismatch" in str(err)
+        else:
+            raise AssertionError("Expected Journal checksum mismatch")
+
+        try:
+            await recover.replay(
+                Path(worker),
+                bak_dir / "journal.db",
+                "hero",
+                root / "rep-id",
+                expected={**manifest, "head": "0" * 64},
+            )
+        except ValueError as err:
+            assert "identity or history mismatch" in str(err)
+        else:
+            raise AssertionError("Expected identity or history mismatch")
+
+        # Unknown backup version & image checksum mismatch in restore()
+        bad_ver_dir = root / "bad_ver"
+        shutil.copytree(bak_dir, bad_ver_dir)
+        (bad_ver_dir / "manifest.json").write_text(json.dumps({**manifest, "version": 99}))
+        try:
+            await recover.restore(Path(worker), bad_ver_dir, root / "rest-ver")
+        except ValueError as err:
+            assert "Unknown backup version" in str(err)
+        else:
+            raise AssertionError("Expected Unknown backup version")
+
+        bad_img_dir = root / "bad_img"
+        shutil.copytree(bak_dir, bad_img_dir)
+        (bad_img_dir / "latest.aseprite").write_bytes(b"tampered")
+        try:
+            await recover.restore(Path(worker), bad_img_dir, root / "rest-img")
+        except ValueError as err:
+            assert "Image checksum mismatch" in str(err)
+        else:
+            raise AssertionError("Expected Image checksum mismatch")
+
+        # 3. managed.py: startup failure when child daemon crashes during startup (invalid bridge config)
+        bad_state = root / "managed-bad"
+        bad_state.mkdir(mode=0o700)
+        bad_art = root / "fail.aseprite"
+        bad_art.write_bytes(blank(4, 4))
+        old_sd = os.environ.get("BESPRITED_STATE_DIR")
+        os.environ["BESPRITED_STATE_DIR"] = str(bad_state)
+        try:
+            try:
+                acquire(
+                    {
+                        "file": str(bad_art),
+                        "worker": worker,
+                        "actor": "a",
+                        "bundle": str(root),
+                        "bridge": None,
+                    }
+                )
+            except RuntimeError as err:
+                assert "Cannot start document service" in str(err)
+            else:
+                raise AssertionError("Expected RuntimeError when daemon fails to start")
+        finally:
+            if old_sd is None:
+                os.environ.pop("BESPRITED_STATE_DIR", None)
+            else:
+                os.environ["BESPRITED_STATE_DIR"] = old_sd
+
+    print("Recover corruption matrix, telemetry error span & managed failure tests passed")
+
+
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("worker", help="Path to besprited-document-server executable")
@@ -1144,6 +1354,7 @@ async def main():
     await run_sigkill_and_mixed_ops_chaos(worker)
     await run_http_security_and_limits_test(worker)
     await run_protocol_validation_and_worker_edge_tests(worker)
+    await run_recover_telemetry_and_managed_failure_tests(worker)
     run_managed_flock_stampede(worker)
     run_managed_edge_cases(worker)
 
