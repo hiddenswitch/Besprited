@@ -687,6 +687,8 @@
       <menu text="&amp;Layer">
         <item command="LayerProperties" text="&amp;Properties..." />
         <item command="LayerVisibility" text="&amp;Visible" />
+        <item command="SoloLayer" text="&amp;Solo Layer" />
+        <item command="ToggleLayerReference" text="Re&amp;ference Layer" />
         <separator />
         <item command="NewLayer" text="&amp;New Layer" />
         <item command="NewGroup" text="New &amp;Group" />
@@ -705,6 +707,12 @@
           <param name="frame" value="current" />
         </item>
         <item command="CelProperties" text="&amp;Cel Properties..." />
+        <item command="SetCelZIndex" text="Cel Z-Index &amp;Forward (+1)">
+          <param name="delta" value="1" />
+        </item>
+        <item command="SetCelZIndex" text="Cel Z-Index &amp;Backward (-1)">
+          <param name="delta" value="-1" />
+        </item>
         <separator />
         <item command="NewFrame" text="&amp;New Frame" />
         <item command="NewFrame" text="New &amp;Empty Frame">
@@ -770,6 +778,7 @@
           <item command="ShowSelectionEdges" text="&amp;Selection Edges" />
           <item command="ShowGrid" text="&amp;Grid" />
           <item command="ShowPixelGrid" text="&amp;Pixel Grid" />
+          <item command="ShowSlices" text="S&amp;lices" />
           <separator />
           <item command="ShowBrushPreview" text="&amp;Brush Preview" />
         </menu>

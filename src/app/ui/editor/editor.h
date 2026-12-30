@@ -151,6 +151,14 @@ public:
   // Draws the sprite taking care of the whole clipping region.
   void drawSpriteClipped(const gfx::Region& updateRegion, bool onlyChangedPixels = false);
   void drawSpriteUnclippedRect(ui::Graphics* g, const gfx::Rect& rc);
+  void drawSlices(ui::Graphics* g);
+
+  struct SliceHit
+  {
+    int sliceIndex = -1;
+    int edgeMask = 0; // 0 = interior move, bit 1=W, 2=E, 4=N, 8=S
+  };
+  [[nodiscard]] SliceHit hitTestSlice(const gfx::Point& screenPt);
 
   void flashCurrentLayer();
 

@@ -301,9 +301,12 @@ void App::initialize(const AppOptions& options)
     Console console;
     bool splitLayers = false;
     bool splitLayersSaveAs = false;
+    bool splitTags = false;
+    bool splitSlices = false;
     bool allLayers = false;
     bool listLayers = false;
     bool listTags = false;
+    bool listSlices = false;
     std::string importLayer;
     std::string importLayerSaveAs;
     std::string filenameFormat;
@@ -385,6 +388,16 @@ void App::initialize(const AppOptions& options)
         {
           splitLayers = true;
           splitLayersSaveAs = true;
+        }
+        // --split-tags
+        else if (opt == &options.splitTags())
+        {
+          splitTags = true;
+        }
+        // --split-slices
+        else if (opt == &options.splitSlices())
+        {
+          splitSlices = true;
         }
         // --layer <layer-name>
         else if (opt == &options.layer())
@@ -679,6 +692,13 @@ void App::initialize(const AppOptions& options)
           if (m_exporter)
             m_exporter->setListFrameTags(true);
         }
+        // --list-slices
+        else if (opt == &options.listSlices())
+        {
+          listSlices = true;
+          if (m_exporter)
+            m_exporter->setListSlices(true);
+        }
       }
       // File names aren't associated to any option
       else
@@ -725,6 +745,13 @@ void App::initialize(const AppOptions& options)
             for (FrameTag* tag : doc->sprite()->frameTags())
               std::cout << tag->name() << "\n";
           }
+
+          if (listSlices)
+          {
+            listSlices = false;
+            for (const auto& sl : doc->sprite()->slices())
+              std::cout << sl.name << "\n";
+          }
           if (m_exporter)
           {
             FrameTag* frameTag = nullptr;
@@ -761,6 +788,22 @@ void App::initialize(const AppOptions& options)
               if (foundLayer)
                 m_exporter->addDocument(doc, foundLayer, frameTag);
             }
+            else if (splitTags && !doc->sprite()->frameTags().empty())
+            {
+              for (FrameTag* tag : doc->sprite()->frameTags())
+              {
+                if (splitLayers)
+                {
+                  for (auto layer : doc->sprite()->layers())
+                    if (layer->isVisible())
+                      m_exporter->addDocument(doc, layer, tag);
+                }
+                else
+                {
+                  m_exporter->addDocument(doc, nullptr, tag);
+                }
+              }
+            }
             else if (splitLayers)
             {
               for (auto layer : doc->sprite()->layers())
@@ -781,10 +824,16 @@ void App::initialize(const AppOptions& options)
 
         if (splitLayers)
           splitLayers = false;
+        if (splitTags)
+          splitTags = false;
+        if (splitSlices)
+          splitSlices = false;
         if (listLayers)
           listLayers = false;
         if (listTags)
           listTags = false;
+        if (listSlices)
+          listSlices = false;
       }
     }
 

@@ -81,6 +81,8 @@ public:
   void alternateToolbar();
   void alternateTouchbar();
   void toggleTouchbar();
+  void toggleColorBar();
+  [[nodiscard]] bool isColorBarVisible() const;
 
   void showDataRecovery(crash::DataRecovery* dataRecovery);
 

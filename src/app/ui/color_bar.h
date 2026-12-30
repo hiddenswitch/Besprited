@@ -12,6 +12,7 @@
 #include "app/ui/color_button.h"
 #include "app/ui/input_chain_element.h"
 #include "app/ui/palette_view.h"
+#include "app/ui/tileset_view.h"
 #include "base/connection.h"
 #include "base/signal.h"
 #include "doc/context_observer.h"
@@ -71,6 +72,8 @@ public:
   void setBgColor(const app::Color& color);
 
   PaletteView* getPaletteView();
+  TilesetView* getTilesetView() { return &m_tilesetView; }
+  doc::tile_t selectedTile() const { return m_tilesetView.selectedTile(); }
 
   ColorSelector getColorSelector();
   void setColorSelector(ColorSelector selector);
@@ -161,6 +164,7 @@ private:
   ui::VBox m_selectorPlaceholder;
   ScrollableView m_scrollableView;
   PaletteView m_paletteView;
+  TilesetView m_tilesetView;
   ui::Button m_remapButton;
   ColorSelector m_selector;
   ColorTintShadeTone* m_tintShadeTone;

@@ -15,4 +15,7 @@ namespace app::tools
 // configured DynamicsOptions, returning clamped brush size, angle, and gradient factor.
 doc::DynamicsState evaluateDynamics(const doc::DynamicsOptions& opts, double pressure, double velocity);
 
+// Global active brush dynamics options configured via DynamicsPopup / ContextBar.
+doc::DynamicsOptions& activeDynamicsOptions();
+
 } // namespace app::tools

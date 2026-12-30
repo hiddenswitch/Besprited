@@ -418,6 +418,7 @@ add_library(app-lib
   thumbnail_generator.cpp
   tools/active_tool.cpp
   tools/dynamics.cpp
+  tools/gradient.cpp
   tools/ink_type.cpp
   tools/intertwine.cpp
   tools/pick_ink.cpp
@@ -448,6 +449,7 @@ add_library(app-lib
   ui/devconsole_view.cpp
   ui/document_view.cpp
   ui/drop_down_button.cpp
+  ui/dynamics_popup.cpp
   ui/editor/brush_preview.cpp
   ui/editor/drawing_state.cpp
   ui/editor/editor.cpp
@@ -501,6 +503,7 @@ add_library(app-lib
   ui/status_bar.cpp
   ui/styled_button.cpp
   ui/tabs.cpp
+  ui/tileset_view.cpp
   ui/timeline.cpp
   ui/toolbar.cpp
   ui/user_data_popup.cpp

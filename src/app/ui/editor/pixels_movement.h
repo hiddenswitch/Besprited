@@ -92,6 +92,10 @@ public:
   // simulate RotateCommand when we're inside MovingPixelsState.
   void rotate(double angle);
 
+  // Shears the floating selection horizontally/vertically (degrees) using
+  // doc::algorithm::skew_image and updates the live preview & mask.
+  void skew(double skewXDegrees, double skewYDegrees);
+
   const Transformation& getTransformation() const { return m_currentData; }
 
 private:

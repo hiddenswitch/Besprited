@@ -1499,7 +1499,7 @@ async def run_reliability_and_capabilities_tests(worker: str):
                 else:
                     assert magic in raw_bytes, (fmt, raw_bytes[:64])
 
-            # Non-exporter bob is denied export
+            # Non-exporter bob is denied export & export-sheet
             await ws_b.send(json.dumps({"id": "exp-deny", "generation": gen, "action": "export", "format": "svg"}))
             deny_rep = None
             for _ in range(5):
@@ -1508,6 +1508,33 @@ async def run_reliability_and_capabilities_tests(worker: str):
                     deny_rep = m
                     break
             assert deny_rep and "Export denied" in deny_rep.get("error", "")
+
+            # Export-sheet RPC (packed PNG + Aseprite JSON metadata)
+            await ws_a.send(
+                json.dumps(
+                    {
+                        "id": "exp-sheet-1",
+                        "generation": gen,
+                        "action": "export-sheet",
+                        "sheetType": "packed",
+                        "format": "json-hash",
+                        "trim": False,
+                        "listLayers": True,
+                        "listTags": True,
+                        "listSlices": True,
+                    }
+                )
+            )
+            sheet_rep = None
+            for _ in range(5):
+                m = json.loads(await asyncio.wait_for(ws_a.recv(), 5))
+                if m.get("type") == "reply" and m.get("id") == "exp-sheet-1":
+                    sheet_rep = m
+                    break
+            assert sheet_rep and "pngBase64" in sheet_rep and "dataJson" in sheet_rep, sheet_rep
+            assert base64.b64decode(sheet_rep["pngBase64"])[:8] == b"\x89PNG\r\n\x1a\n"
+            sheet_meta = json.loads(sheet_rep["dataJson"])["meta"]
+            assert "layers" in sheet_meta and "frameTags" in sheet_meta and "slices" in sheet_meta
 
             # Capability enforcement: Peer A commits a slice (K op) -> legacy Peer B (capabilities=[]) gets closed with 1008!
             await ws_a.send(

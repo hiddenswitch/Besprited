@@ -36,6 +36,7 @@
 #include "app/ui/brush_popup.h"
 #include "app/ui/button_set.h"
 #include "app/ui/color_button.h"
+#include "app/ui/dynamics_popup.h"
 #include "app/ui/icon_button.h"
 #include "app/ui/skin/button_icon_impl.h"
 #include "app/ui/skin/skin_theme.h"
@@ -1675,6 +1676,29 @@ protected:
   }
 };
 
+class ContextBar::DynamicsField : public ui::Button
+{
+public:
+  DynamicsField()
+    : ui::Button("Dyn")
+  {
+    setup_mini_font(this);
+  }
+
+protected:
+  void onClick(ui::Event& ev) override
+  {
+    ui::Button::onClick(ev);
+    if (!m_popup)
+      m_popup = std::make_unique<DynamicsPopup>();
+    m_popup->syncFromOptions();
+    m_popup->openWindowInForeground();
+  }
+
+private:
+  std::unique_ptr<DynamicsPopup> m_popup;
+};
+
 ContextBar::ContextBar()
   : Box(HORIZONTAL)
 {
@@ -1745,6 +1769,9 @@ ContextBar::ContextBar()
   addChild(m_zoomOptions = new ZoomOptionsField());
   m_zoomOptions->setVisible(false);
 
+  addChild(m_dynamics = new DynamicsField());
+  m_dynamics->setVisible(true);
+
   TooltipManager* tooltipManager = new TooltipManager();
   addChild(tooltipManager);
 
@@ -1761,6 +1788,7 @@ ContextBar::ContextBar()
   tooltipManager->addTooltipFor(m_rotAlgo, "Rotation Algorithm", BOTTOM);
   tooltipManager->addTooltipFor(m_freehandAlgo, "Freehand trace algorithm", BOTTOM);
   tooltipManager->addTooltipFor(m_paintBucketSettings, "Extra paint bucket options", BOTTOM);
+  tooltipManager->addTooltipFor(m_dynamics, "Brush Dynamics (Pressure / Velocity)", BOTTOM);
 
   m_brushType->setupTooltips(tooltipManager);
   m_selectionMode->setupTooltips(tooltipManager);

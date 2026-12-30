@@ -69,6 +69,7 @@ public:
   void setFilenameFormat(const std::string& format) { m_filenameFormat = format; }
   void setListFrameTags(bool value) { m_listFrameTags = value; }
   void setListLayers(bool value) { m_listLayers = value; }
+  void setListSlices(bool value) { m_listSlices = value; }
 
   void addDocument(Document* document, doc::Layer* layer = nullptr, doc::FrameTag* tag = nullptr,
                    bool temporalTag = false)
@@ -134,6 +135,7 @@ private:
   doc::ImageBufferPtr m_sampleRenderBuf;
   bool m_listFrameTags;
   bool m_listLayers;
+  bool m_listSlices = false;
 
   DISABLE_COPYING(DocumentExporter);
 };

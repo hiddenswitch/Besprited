@@ -863,7 +863,10 @@ void DocumentExporter::createDataFile(const Samples& samples, std::ostream& os, 
         os << "\n   { \"name\": \"" << escape_for_json(tag->name()) << "\","
            << " \"from\": " << tag->fromFrame() << ","
            << " \"to\": " << tag->toFrame() << ","
-           << " \"direction\": \"" << escape_for_json(convert_to_string(tag->aniDir())) << "\" }";
+           << " \"direction\": \"" << escape_for_json(convert_to_string(tag->aniDir())) << "\"";
+        if (tag->repeat() > 0)
+          os << ", \"repeat\": \"" << tag->repeat() << "\"";
+        os << " }";
       }
     }
     os << "\n  ]";
@@ -936,6 +939,44 @@ void DocumentExporter::createDataFile(const Samples& samples, std::ostream& os, 
         }
 
         os << " }";
+      }
+    }
+    os << "\n  ]";
+  }
+
+  // meta.slices (Aseprite 1.3 JSON metadata format)
+  if (m_listSlices)
+  {
+    os << ",\n"
+       << "  \"slices\": [";
+
+    bool firstSlice = true;
+    for (auto& item : m_documents)
+    {
+      Document* doc = item.doc;
+      Sprite* sprite = doc->sprite();
+      for (const auto& sl : sprite->slices())
+      {
+        if (firstSlice)
+          firstSlice = false;
+        else
+          os << ",";
+        os << "\n   { \"name\": \"" << escape_for_json(sl.name) << "\", \"keys\": [";
+        for (size_t ki = 0; ki < sl.keys.size(); ++ki)
+        {
+          if (ki > 0)
+            os << ", ";
+          const auto& k = sl.keys[ki];
+          os << "{ \"frame\": " << k.frame << ", \"bounds\": { \"x\": " << k.x << ", \"y\": " << k.y
+             << ", \"w\": " << k.width << ", \"h\": " << k.height << " }";
+          if (sl.flags & 1u)
+            os << ", \"center\": { \"x\": " << k.center[0] << ", \"y\": " << k.center[1]
+               << ", \"w\": " << k.center[2] << ", \"h\": " << k.center[3] << " }";
+          if (sl.flags & 2u)
+            os << ", \"pivot\": { \"x\": " << k.pivot[0] << ", \"y\": " << k.pivot[1] << " }";
+          os << " }";
+        }
+        os << "] }";
       }
     }
     os << "\n  ]";

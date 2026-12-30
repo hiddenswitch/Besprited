@@ -125,6 +125,9 @@ public:
   void setOnionskin(const OnionskinOptions& options);
   void disableOnionskin();
 
+  void setColorManagementEnabled(bool enabled) { m_colorManagementEnabled = enabled; }
+  bool colorManagementEnabled() const { return m_colorManagementEnabled; }
+
   void setFlatCacheEnabled(bool enabled) { m_flatCacheEnabled = enabled; }
   void invalidateFlatCache() { ++m_flatCacheEpoch; }
   [[nodiscard]] std::uint64_t cachedFrameKey(const Sprite* sprite, frame_t frame) const;
@@ -208,6 +211,7 @@ private:
   doc::ImageBufferPtr m_sandwichScratchBuffer;
 
   doc::ImageBufferPtr m_checkeredBgBuffer;
+  bool m_colorManagementEnabled = false;
 };
 
 void composite_image(Image* dst, const Image* src, const Palette* pal, const int x, const int y, const int opacity,

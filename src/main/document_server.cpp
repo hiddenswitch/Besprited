@@ -4,6 +4,7 @@
 #include "app/context.h"
 #include "app/document.h"
 #include "app/document_engine.h"
+#include "app/document_exporter.h"
 #include "app/luau_runner.h"
 #include "app/file/file.h"
 #include "base/base64.h"
@@ -11,6 +12,7 @@
 #include "doc/frame_tag.h"
 #include "doc/layer.h"
 #include "doc/layer_tilemap.h"
+#include "doc/layers_range.h"
 #include "doc/site.h"
 #include "doc/sprite.h"
 #include "doc/tileset.h"
@@ -191,6 +193,111 @@ int app_main(int argc, char** argv)
       {
         std::istringstream command(line);
         out << engine.structure(command);
+      }
+      else if (op == "export-sheet")
+      {
+        JSON::Value root = JSON::parse(std::move(in));
+        if (!root.isObject())
+          throw std::runtime_error("Expected JSON object for export-sheet");
+        JSON::Object& q = root.object();
+
+        app::DocumentExporter exporter;
+        std::string sheetType = q.contains("sheetType") && q["sheetType"].isString() ? q["sheetType"].string() : "packed";
+        if (sheetType == "horizontal")
+          exporter.setSpriteSheetType(app::SpriteSheetType::Horizontal);
+        else if (sheetType == "vertical")
+          exporter.setSpriteSheetType(app::SpriteSheetType::Vertical);
+        else if (sheetType == "rows")
+          exporter.setSpriteSheetType(app::SpriteSheetType::Rows);
+        else if (sheetType == "columns")
+          exporter.setSpriteSheetType(app::SpriteSheetType::Columns);
+        else
+          exporter.setSpriteSheetType(app::SpriteSheetType::Packed);
+
+        std::string dataFmt = q.contains("format") && q["format"].isString() ? q["format"].string() : "json-hash";
+        exporter.setDataFormat(dataFmt == "json-array" ? app::DocumentExporter::JsonArrayDataFormat
+                                                       : app::DocumentExporter::JsonHashDataFormat);
+        if (q.contains("trim") && q["trim"].isBoolean())
+          exporter.setTrimCels(q["trim"].boolean());
+        if (q.contains("scale") && q["scale"].isNumber())
+          exporter.setScale(std::clamp(static_cast<double>(q["scale"]), 0.25, 16.0));
+        if (q.contains("borderPadding") && q["borderPadding"].isNumber())
+          exporter.setBorderPadding(std::clamp(static_cast<int>(q["borderPadding"]), 0, 256));
+        if (q.contains("shapePadding") && q["shapePadding"].isNumber())
+          exporter.setShapePadding(std::clamp(static_cast<int>(q["shapePadding"]), 0, 256));
+        if (q.contains("innerPadding") && q["innerPadding"].isNumber())
+          exporter.setInnerPadding(std::clamp(static_cast<int>(q["innerPadding"]), 0, 256));
+        if (q.contains("ignoreEmpty") && q["ignoreEmpty"].isBoolean())
+          exporter.setIgnoreEmptyCels(q["ignoreEmpty"].boolean());
+
+        exporter.setListLayers(!q.contains("listLayers") || !q["listLayers"].isBoolean() || q["listLayers"].boolean());
+        exporter.setListFrameTags(!q.contains("listTags") || !q["listTags"].isBoolean() || q["listTags"].boolean());
+        exporter.setListSlices(!q.contains("listSlices") || !q["listSlices"].isBoolean() || q["listSlices"].boolean());
+
+        const bool splitLayers = q.contains("splitLayers") && q["splitLayers"].isBoolean() && q["splitLayers"].boolean();
+        const bool splitTags = q.contains("splitTags") && q["splitTags"].isBoolean() && q["splitTags"].boolean();
+        if (splitTags && !sprite->frameTags().empty())
+        {
+          for (doc::FrameTag* tag : sprite->frameTags())
+          {
+            if (splitLayers)
+            {
+              for (doc::Layer* layer : sprite->layers())
+                if (layer->isVisible())
+                  exporter.addDocument(doc.get(), layer, tag);
+            }
+            else
+              exporter.addDocument(doc.get(), nullptr, tag);
+          }
+        }
+        else if (splitLayers)
+        {
+          for (doc::Layer* layer : sprite->layers())
+            if (layer->isVisible())
+              exporter.addDocument(doc.get(), layer, nullptr);
+        }
+        else
+        {
+          exporter.addDocument(doc.get(), nullptr, nullptr);
+        }
+
+        const std::string pngPath = std::string(argv[2]) + ".sheet.png";
+        const std::string jsonPath = std::string(argv[2]) + ".sheet.json";
+        exporter.setTextureFilename(pngPath);
+        exporter.setDataFilename(jsonPath);
+
+        std::unique_ptr<app::Document> sheetDoc(exporter.exportSheet());
+        const int sheetW = sheetDoc && sheetDoc->sprite() ? sheetDoc->sprite()->width() : 0;
+        const int sheetH = sheetDoc && sheetDoc->sprite() ? sheetDoc->sprite()->height() : 0;
+        if (sheetDoc)
+          sheetDoc->close();
+
+        std::ifstream pfs(pngPath, std::ios::binary | std::ios::ate);
+        const std::streamsize psz = pfs.tellg();
+        if (psz <= 0 || psz > 30 * 1024 * 1024)
+        {
+          pfs.close();
+          std::remove(pngPath.c_str());
+          std::remove(jsonPath.c_str());
+          throw std::runtime_error("Exported sprite sheet PNG missing or exceeds 30 MiB");
+        }
+        pfs.seekg(0, std::ios::beg);
+        base::buffer pngRaw(static_cast<size_t>(psz));
+        pfs.read(reinterpret_cast<char*>(pngRaw.data()), psz);
+        pfs.close();
+
+        std::ifstream jfs(jsonPath, std::ios::binary);
+        std::string dataJson((std::istreambuf_iterator<char>(jfs)), std::istreambuf_iterator<char>());
+        jfs.close();
+
+        std::remove(pngPath.c_str());
+        std::remove(jsonPath.c_str());
+
+        std::string pngB64;
+        base::encode_base64(pngRaw, pngB64);
+        out << R"({"width":)" << sheetW << R"(,"height":)" << sheetH << R"(,"byteLength":)" << pngRaw.size()
+            << R"(,"pngBase64":")" << pngB64 << R"(","dataJson":")" << app::escapeWorkshopJsonString(dataJson)
+            << "\"}";
       }
       else if (op == "export")
       {

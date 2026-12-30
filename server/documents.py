@@ -912,6 +912,38 @@ class Document(NativeWorker):
                     await publication
                     raise
             return {"revision": rev, "saved": self.saved}
+        if action == "export-sheet":
+            opts = {}
+            for key in ("sheetType", "format"):
+                if key in r:
+                    if not isinstance(r[key], str) or len(r[key]) > 32:
+                        raise ValueError(f"Invalid {key}")
+                    opts[key] = r[key]
+            for key in (
+                "trim",
+                "ignoreEmpty",
+                "listLayers",
+                "listTags",
+                "listSlices",
+                "splitLayers",
+                "splitTags",
+            ):
+                if key in r:
+                    if type(r[key]) is not bool:
+                        raise ValueError(f"Invalid {key}")
+                    opts[key] = r[key]
+            for key in ("borderPadding", "shapePadding", "innerPadding"):
+                if key in r:
+                    opts[key] = require_int(r[key], 256)
+            if "scale" in r:
+                sc = r["scale"]
+                if not isinstance(sc, (int, float)) or isinstance(sc, bool) or not 0.25 <= float(sc) <= 16.0:
+                    raise ValueError("Invalid scale")
+                opts["scale"] = float(sc)
+            exported = await worker.rpc(
+                "export-sheet " + json.dumps(opts, separators=(",", ":"))
+            )
+            return dict(exported, revision=rev)
         if action == "export":
             fmt = r.get("format")
             if fmt not in ("psd", "svg", "css", "aseprite", "tileset-png"):
@@ -951,7 +983,7 @@ class Document(NativeWorker):
     def validate_read(self, r, rights, rev):
         if r.get("generation") != self.generation:
             raise ValueError("Wrong generation")
-        if r["action"] in ("save", "export") and "export" not in rights:
+        if r["action"] in ("save", "export", "export-sheet") and "export" not in rights:
             raise ValueError("Export denied")
         if (
             "draftBase" in r
@@ -1639,7 +1671,7 @@ async def run(
                             5,
                         )
                         continue
-                    if r.get("action") in ("save", "render", "inspect", "export"):
+                    if r.get("action") in ("save", "render", "inspect", "export", "export-sheet"):
                         try:
                             result = await doc.query(user, rights, r, authorized)
                         except (ValueError, KeyError, TypeError) as error:

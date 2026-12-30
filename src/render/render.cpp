@@ -16,6 +16,7 @@
 #include "doc/blend_internals.h"
 #include "doc/blend_mode.h"
 #include "doc/color.h"
+#include "doc/color_management.h"
 #include "doc/doc.h"
 #include "doc/handle_anidir.h"
 #include "doc/image_impl.h"
@@ -788,7 +789,24 @@ void Render::renderSprite(Image* dstImage, const Sprite* sprite, frame_t frame, 
   // When a transient extraCel (e.g. a 1x1 BrushPreview) is active, serve all
   // non-overlapping regions from the 1x cache without evicting it, and fall
   // through only for the tiny extraCel overlap rectangle.
-  if (m_flatCacheEnabled && dstImage->pixelFormat() == IMAGE_RGB &&
+  bool hasZIndexOrRef = false;
+  {
+    std::vector<Layer*> allLayers;
+    m_sprite->getLayersList(allLayers);
+    for (const Layer* l : allLayers)
+    {
+      if (!l->isVisibleHierarchy() || !l->isImage())
+        continue;
+      auto c = l->cel(frame);
+      if (c && (c->zIndex() != 0 || l->isReference() || c->data()->hasPreciseBounds()))
+      {
+        hasZIndexOrRef = true;
+        break;
+      }
+    }
+  }
+
+  if (!hasZIndexOrRef && !m_colorManagementEnabled && m_flatCacheEnabled && dstImage->pixelFormat() == IMAGE_RGB &&
       (m_bgType == BgType::CHECKED || m_bgType == BgType::TRANSPARENT) &&
       m_onionskin.type() == OnionskinType::NONE && m_sprite->width() > 0 &&
       m_sprite->height() > 0 && int64_t(m_sprite->width()) * m_sprite->height() <= 4194304)
@@ -1060,7 +1078,7 @@ void Render::renderSprite(Image* dstImage, const Sprite* sprite, frame_t frame, 
     }
   }
 
-  if (m_flatCacheEnabled && dstImage->pixelFormat() == IMAGE_RGB &&
+  if (!hasZIndexOrRef && !m_colorManagementEnabled && m_flatCacheEnabled && dstImage->pixelFormat() == IMAGE_RGB &&
       (m_bgType == BgType::CHECKED || m_bgType == BgType::TRANSPARENT) &&
       m_previewImage == nullptr && m_onionskin.type() == OnionskinType::NONE && m_sprite->width() > 0 &&
       m_sprite->height() > 0 && int64_t(m_sprite->width()) * m_sprite->height() <= 4194304)
@@ -1275,9 +1293,48 @@ void Render::renderSprite(Image* dstImage, const Sprite* sprite, frame_t frame, 
   if (m_onionskin.position() == OnionskinPosition::BEHIND)
     renderOnionskin(dstImage, area, frame, zoom, compositeImage);
 
-  // Draw the transparent layers.
+  // Draw the transparent layers (with Aseprite 1.3 cel z-index sorting when active).
   m_globalOpacity = 255;
-  renderLayer(m_sprite->folder(), dstImage, area, frame, zoom, compositeImage, false, true, BlendMode::UNSPECIFIED);
+  if (hasZIndexOrRef)
+  {
+    struct OrderedLayer
+    {
+      const LayerImage* layer;
+      int order;
+      int zIndex;
+    };
+    std::vector<OrderedLayer> ordered;
+    std::vector<Layer*> allLayers;
+    m_sprite->getLayersList(allLayers);
+    int ord = 0;
+    for (const Layer* l : allLayers)
+    {
+      if (!l->isImage() || l->isBackground() || !l->isVisibleHierarchy())
+        continue;
+      auto c = l->cel(frame);
+      const int z = c ? int(c->zIndex()) : 0;
+      ordered.push_back({static_cast<const LayerImage*>(l), ord++, z});
+    }
+    std::stable_sort(ordered.begin(), ordered.end(),
+                     [](const OrderedLayer& a, const OrderedLayer& b)
+                     {
+                       const int ka = a.order + a.zIndex;
+                       const int kb = b.order + b.zIndex;
+                       if (ka != kb)
+                         return ka < kb;
+                       if (a.zIndex != b.zIndex)
+                         return a.zIndex < b.zIndex;
+                       return a.order < b.order;
+                     });
+    for (const auto& item : ordered)
+    {
+      renderLayer(item.layer, dstImage, area, frame, zoom, compositeImage, false, true, BlendMode::UNSPECIFIED);
+    }
+  }
+  else
+  {
+    renderLayer(m_sprite->folder(), dstImage, area, frame, zoom, compositeImage, false, true, BlendMode::UNSPECIFIED);
+  }
 
   // Draw onion skin in front of the sprite.
   if (m_onionskin.position() == OnionskinPosition::INFRONT)
@@ -1335,6 +1392,22 @@ void Render::renderSprite(Image* dstImage, const Sprite* sprite, frame_t frame, 
       composeBg(checkeredBg.get(), dstImage, m_sprite->palette(frame), gfx::Clip(area.dst, area.dstBounds()), 255,
                 BlendMode::NORMAL, Zoom(1, 1));
       dstImage->copy(checkeredBg.get(), gfx::Clip(area.dstBounds()));
+    }
+  }
+
+  if (m_colorManagementEnabled && dstImage->pixelFormat() == IMAGE_RGB &&
+      m_sprite->colorSpace().type() != ColorSpace::None)
+  {
+    const ColorTransform xform = ColorTransform::createToSRGB(m_sprite->colorSpace());
+    if (!xform.isIdentity())
+    {
+      const gfx::Rect dstRect = area.dstBounds().createIntersection(dstImage->bounds());
+      for (int dy = 0; dy < dstRect.h; ++dy)
+      {
+        auto* row = reinterpret_cast<uint32_t*>(dstImage->getPixelAddress(dstRect.x, dstRect.y + dy));
+        for (int dx = 0; dx < dstRect.w; ++dx)
+          row[dx] = xform.convertRgba(row[dx]);
+      }
     }
   }
 }
@@ -1532,8 +1605,49 @@ void Render::renderLayer(const Layer* layer, Image* image, const gfx::Clip& area
 
         ASSERT(celImage->maskColor() == m_sprite->transparentColor());
 
+        // Reference layer / precise floating-point cel bounds rendering at viewport zoom
+        if ((imgLayer->isReference() || cel->data()->hasPreciseBounds()) && cel->data()->hasPreciseBounds() &&
+            image->pixelFormat() == IMAGE_RGB && celImage->width() > 0 && celImage->height() > 0)
+        {
+          const gfx::RectF& pb = *cel->data()->preciseBounds();
+          const double scale = zoom.scale();
+          const double dstX0 = area.dst.x + pb.x * scale - area.src.x;
+          const double dstY0 = area.dst.y + pb.y * scale - area.src.y;
+          const double dstW = pb.w * scale;
+          const double dstH = pb.h * scale;
+          if (dstW > 0.0 && dstH > 0.0)
+          {
+            const gfx::Rect dstClip = area.dstBounds().createIntersection(image->bounds());
+            const int xStart = std::max(dstClip.x, static_cast<int>(std::floor(dstX0)));
+            const int yStart = std::max(dstClip.y, static_cast<int>(std::floor(dstY0)));
+            const int xEnd = std::min(dstClip.x2(), static_cast<int>(std::ceil(dstX0 + dstW)));
+            const int yEnd = std::min(dstClip.y2(), static_cast<int>(std::ceil(dstY0 + dstH)));
+            const BlendFunc blender = RgbTraits::get_blender(layerBlendMode);
+            for (int y = yStart; y < yEnd; ++y)
+            {
+              const double v = (double(y) + 0.5 - dstY0) / dstH;
+              const int sy = std::clamp(static_cast<int>(std::floor(v * celImage->height())), 0, celImage->height() - 1);
+              auto* dstRow = reinterpret_cast<uint32_t*>(image->getPixelAddress(0, y));
+              for (int x = xStart; x < xEnd; ++x)
+              {
+                const double u = (double(x) + 0.5 - dstX0) / dstW;
+                const int sx = std::clamp(static_cast<int>(std::floor(u * celImage->width())), 0, celImage->width() - 1);
+                color_t srcPx = get_pixel(celImage, sx, sy);
+                if (celImage->pixelFormat() == IMAGE_INDEXED)
+                  srcPx = (srcPx == celImage->maskColor()) ? 0 : (pal ? pal->getEntry(int(srcPx)) : 0);
+                else if (celImage->pixelFormat() == IMAGE_GRAYSCALE)
+                {
+                  const int gv = graya_getv(srcPx);
+                  srcPx = rgba(gv, gv, gv, graya_geta(srcPx));
+                }
+                if (rgba_geta(srcPx) > 0 && blender)
+                  dstRow[x] = blender(dstRow[x], srcPx, opacity);
+              }
+            }
+          }
+        }
         // Draw parts outside the "m_extraCel" area
-        if (drawExtra && m_extraType == ExtraType::PATCH)
+        else if (drawExtra && m_extraType == ExtraType::PATCH)
         {
           gfx::Region originalAreas(area.srcBounds());
           originalAreas.createSubtraction(originalAreas, gfx::Region(extraArea));

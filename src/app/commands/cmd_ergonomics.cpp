@@ -10,7 +10,9 @@
 
 #include "app/app.h"
 #include "app/cmd/set_cel_opacity.h"
+#include "app/cmd/set_cel_zindex.h"
 #include "app/cmd/set_layer_opacity.h"
+#include "app/tools/gradient.h"
 #include "app/color.h"
 #include "app/color_utils.h"
 #include "app/commands/command.h"
@@ -563,6 +565,199 @@ private:
   double m_skewY = 0.0;
 };
 
+// Gradient (linear/radial with ordered Bayer dithering 2x2 / 4x4 / 8x8)
+class GradientCommand : public Command
+{
+public:
+  GradientCommand()
+    : Command("Gradient", "Gradient", CmdRecordableFlag)
+  {
+  }
+
+protected:
+  void onLoadParams(const Params& params) override
+  {
+    m_opts = tools::GradientOptions{};
+    m_hasCoords = params.has_param("x0") && params.has_param("y0") && params.has_param("x1") && params.has_param("y1");
+    if (m_hasCoords)
+    {
+      m_opts.start = gfx::Point(params.get_as<int>("x0"), params.get_as<int>("y0"));
+      m_opts.end = gfx::Point(params.get_as<int>("x1"), params.get_as<int>("y1"));
+    }
+    const std::string type = params.get("type");
+    if (type == "radial")
+      m_opts.type = tools::GradientType::Radial;
+    const std::string dither = params.get("dither");
+    if (dither == "none")
+      m_opts.dither = tools::DitherMatrix::None;
+    else if (dither == "bayer2x2")
+      m_opts.dither = tools::DitherMatrix::Bayer2x2;
+    else if (dither == "bayer8x8")
+      m_opts.dither = tools::DitherMatrix::Bayer8x8;
+    else
+      m_opts.dither = tools::DitherMatrix::Bayer4x4;
+    if (params.has_param("opacity"))
+      m_opts.opacity = std::clamp(params.get_as<int>("opacity"), 0, 255);
+  }
+
+  bool onEnabled(Context* context) override
+  {
+    return context->checkFlags(ContextFlags::ActiveDocumentIsWritable | ContextFlags::ActiveLayerIsImage |
+                               ContextFlags::ActiveLayerIsEditable);
+  }
+
+  void onExecute(Context* context) override
+  {
+    ContextWriter writer(context);
+    doc::Sprite* sprite = writer.sprite();
+    auto* layer = dynamic_cast<doc::LayerImage*>(writer.layer());
+    if (!sprite || !layer)
+      return;
+    auto cel = layer->cel(writer.frame());
+    if (!cel || !cel->image())
+      return;
+
+    tools::GradientOptions opts = m_opts;
+    if (!m_hasCoords)
+    {
+      opts.start = gfx::Point(0, 0);
+      opts.end = gfx::Point(std::max(0, cel->image()->width() - 1), 0);
+    }
+    else
+    {
+      opts.start -= cel->position();
+      opts.end -= cel->position();
+    }
+
+    auto& pref = Preferences::instance();
+    const doc::color_t fg = color_utils::color_for_image(pref.colorBar.fgColor(), cel->image()->pixelFormat());
+    const doc::color_t bg = color_utils::color_for_image(pref.colorBar.bgColor(), cel->image()->pixelFormat());
+
+    doc::ImageRef dst(doc::Image::createCopy(cel->image()));
+    const doc::Mask* mask = writer.document()->isMaskVisible() ? writer.document()->mask() : nullptr;
+    tools::renderGradient(dst.get(), dst->bounds(), mask, sprite->palette(writer.frame()), fg, bg, opts);
+
+    Transaction tx(writer.context(), "Gradient", ModifyDocument);
+    DocumentApi api = writer.document()->getApi(tx);
+    api.replaceImage(sprite, cel->imageRef(), dst);
+    tx.commit();
+    update_screen_for_document(writer.document());
+  }
+
+private:
+  tools::GradientOptions m_opts;
+  bool m_hasCoords = false;
+};
+
+// SetCelZIndex (undoable cel z-index adjustment)
+class SetCelZIndexCommand : public Command
+{
+public:
+  SetCelZIndexCommand()
+    : Command("SetCelZIndex", "Set Cel Z-Index", CmdRecordableFlag)
+  {
+  }
+
+protected:
+  void onLoadParams(const Params& params) override
+  {
+    m_hasValue = params.has_param("value");
+    m_value = m_hasValue ? params.get_as<int>("value") : 0;
+    m_delta = params.has_param("delta") ? params.get_as<int>("delta") : 0;
+  }
+
+  bool onEnabled(Context* context) override { return context->checkFlags(ContextFlags::HasActiveCel); }
+
+  void onExecute(Context* context) override
+  {
+    ContextWriter writer(context);
+    auto cel = writer.cel();
+    if (!cel)
+      return;
+    const int next = std::clamp(m_hasValue ? m_value : (int(cel->zIndex()) + m_delta), -32768, 32767);
+    if (next == int(cel->zIndex()))
+      return;
+    Transaction tx(writer.context(), "Set Cel Z-Index", ModifyDocument);
+    tx.execute(new cmd::SetCelZIndex(cel, static_cast<int16_t>(next)));
+    tx.commit();
+    update_screen_for_document(writer.document());
+  }
+
+private:
+  bool m_hasValue = false;
+  int m_value = 0;
+  int m_delta = 0;
+};
+
+// ToggleLayerReference (undoable reference layer toggle)
+class ToggleLayerReferenceCommand : public Command
+{
+public:
+  ToggleLayerReferenceCommand()
+    : Command("ToggleLayerReference", "Toggle Reference Layer", CmdRecordableFlag)
+  {
+  }
+
+protected:
+  bool onEnabled(Context* context) override
+  {
+    return context->checkFlags(ContextFlags::ActiveDocumentIsWritable | ContextFlags::ActiveLayerIsImage);
+  }
+
+  void onExecute(Context* context) override
+  {
+    ContextWriter writer(context);
+    doc::Layer* layer = writer.layer();
+    if (!layer || layer->isBackground())
+      return;
+    Transaction tx(writer.context(), "Toggle Reference Layer", ModifyDocument);
+    tx.execute(new cmd::SetLayerReference(layer, !layer->isReference()));
+    tx.commit();
+    update_screen_for_document(writer.document());
+  }
+};
+
+// ShowSlices (toggle on-canvas slice overlay visibility)
+class ShowSlicesCommand : public Command
+{
+public:
+  ShowSlicesCommand()
+    : Command("ShowSlices", "Show Slices", CmdUIOnlyFlag)
+  {
+  }
+
+protected:
+  bool onChecked(Context* context) override
+  {
+    auto& docPref = Preferences::instance().document(context->activeDocument());
+    return docPref.show.slices();
+  }
+
+  void onExecute(Context* context) override
+  {
+    auto& docPref = Preferences::instance().document(context->activeDocument());
+    docPref.show.slices(!docPref.show.slices());
+    if (auto* doc = context->activeDocument())
+      update_screen_for_document(doc);
+  }
+};
+
+std::unique_ptr<Command> CommandFactory::createGradientCommand()
+{
+  return std::make_unique<GradientCommand>();
+}
+std::unique_ptr<Command> CommandFactory::createSetCelZIndexCommand()
+{
+  return std::make_unique<SetCelZIndexCommand>();
+}
+std::unique_ptr<Command> CommandFactory::createToggleLayerReferenceCommand()
+{
+  return std::make_unique<ToggleLayerReferenceCommand>();
+}
+std::unique_ptr<Command> CommandFactory::createShowSlicesCommand()
+{
+  return std::make_unique<ShowSlicesCommand>();
+}
 std::unique_ptr<Command> CommandFactory::createSoloLayerCommand()
 {
   return std::make_unique<SoloLayerCommand>();

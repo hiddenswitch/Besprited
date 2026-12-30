@@ -319,6 +319,7 @@ bool AseFormat::onLoad(FileOp* fop)
 
       // FrameTags sorts by first frame. Following user data is in file order.
       std::deque<FrameTag*> pendingTags;
+      Cel* last_cel = nullptr;
       // Read chunks. Every chunk takes at least 6 bytes of the frame, so a
       // bogus count can't run past the frame's data.
       for (uint32_t c = 0; c < frame_header.chunks; c++)
@@ -347,7 +348,7 @@ bool AseFormat::onLoad(FileOp* fop)
         try
         {
           if (fop->rejectLossyImport &&
-              (chunk_type == ASE_FILE_CHUNK_SLICES || chunk_type == ASE_FILE_CHUNK_CEL_EXTRA ||
+              (chunk_type == ASE_FILE_CHUNK_SLICES ||
                chunk_type == ASE_FILE_CHUNK_MASK || chunk_type == ASE_FILE_CHUNK_PATH))
             throw base::Exception("Shared files cannot discard unsupported ASE chunks");
           if (chunk_type != ASE_FILE_CHUNK_USER_DATA)
@@ -405,6 +406,7 @@ bool AseFormat::onLoad(FileOp* fop)
             last_object_with_user_data = nullptr;
             Cel* cel = ase_file_read_cel_chunk(reader, sprite.get(), layers, tilemaps, frame, sprite->pixelFormat(),
                                                fop, &header);
+            last_cel = cel;
             if (cel)
             {
               last_object_with_user_data = cel->data();
@@ -558,8 +560,24 @@ bool AseFormat::onLoad(FileOp* fop)
           }
 
           case ASE_FILE_CHUNK_CEL_EXTRA:
-            // Not supported
+          {
+            if (reader.remaining() >= 20)
+            {
+              const uint32_t flags = reader.dword();
+              const int32_t px = static_cast<int32_t>(reader.dword());
+              const int32_t py = static_cast<int32_t>(reader.dword());
+              const int32_t pw = static_cast<int32_t>(reader.dword());
+              const int32_t ph = static_cast<int32_t>(reader.dword());
+              if (reader.remaining() >= 16)
+                reader.skip(16);
+              if ((flags & 1u) && last_cel && last_cel->data())
+              {
+                last_cel->data()->setPreciseBounds(gfx::RectF(double(px) / 65536.0, double(py) / 65536.0,
+                                                              double(pw) / 65536.0, double(ph) / 65536.0));
+              }
+            }
             break;
+          }
 
           default:
             last_object_with_user_data = nullptr;
@@ -1101,6 +1119,18 @@ static void ase_file_write_cels(FILE* f, ASE_FrameHeader* frame_header, const Sp
       auto itIdx = fileLayerIndices.find(layer);
       const int layerIndex = (itIdx != fileLayerIndices.end()) ? itIdx->second : int(sprite->layerToIndex(layer));
       ase_file_write_cel_chunk(f, frame_header, cel.get(), static_cast<const LayerImage*>(layer), layerIndex);
+
+      if (!cel->link() && cel->data()->hasPreciseBounds())
+      {
+        const gfx::RectF& pb = *cel->data()->preciseBounds();
+        ChunkWriter extra(f, frame_header, ASE_FILE_CHUNK_CEL_EXTRA);
+        fputl(1u, f);
+        fputl(static_cast<uint32_t>(static_cast<int32_t>(std::llround(pb.x * 65536.0))), f);
+        fputl(static_cast<uint32_t>(static_cast<int32_t>(std::llround(pb.y * 65536.0))), f);
+        fputl(static_cast<uint32_t>(static_cast<int32_t>(std::llround(pb.w * 65536.0))), f);
+        fputl(static_cast<uint32_t>(static_cast<int32_t>(std::llround(pb.h * 65536.0))), f);
+        ase_file_write_padding(f, 16);
+      }
 
       if (!cel->link() && !cel->data()->userData().isEmpty())
       {
@@ -1924,7 +1954,8 @@ static Cel* ase_file_read_cel_chunk(AseReader& f, Sprite* sprite, const std::vec
   int y = ((short)f.word());
   int opacity = f.byte();
   int cel_type = f.word();
-  f.skip(7);
+  const int16_t zIndex = static_cast<int16_t>(f.word());
+  f.skip(5);
 
   if (layer_index < layers.size() && layers[layer_index].unsupported)
     return nullptr;
@@ -2076,7 +2107,10 @@ static Cel* ase_file_read_cel_chunk(AseReader& f, Sprite* sprite, const std::vec
   }
 
   if (cel)
+  {
+    cel->setZIndex(zIndex);
     static_cast<LayerImage*>(layer)->addCel(cel);
+  }
 
   return cel.get();
 }
@@ -2095,7 +2129,8 @@ static void ase_file_write_cel_chunk(FILE* f, ASE_FrameHeader* frame_header, con
   fputw(cel->y(), f);
   fputc(cel->opacity(), f);
   fputw(cel_type, f);
-  ase_file_write_padding(f, 7);
+  fputw(static_cast<uint16_t>(cel->zIndex()), f);
+  ase_file_write_padding(f, 5);
 
   switch (cel_type)
   {

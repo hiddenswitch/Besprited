@@ -33,6 +33,7 @@ CelData::CelData(const CelData& celData)
   , m_position(celData.m_position)
   , m_opacity(celData.m_opacity)
   , m_tilemapData(celData.m_tilemapData)
+  , m_preciseBounds(celData.m_preciseBounds)
 {
 }
 

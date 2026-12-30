@@ -37,6 +37,8 @@ public:
   int y() const { return m_data->position().y; }
   const gfx::Point& position() const { return m_data->position(); }
   int opacity() const { return m_data->opacity(); }
+  int16_t zIndex() const { return m_zIndex; }
+  void setZIndex(int16_t zIndex) { m_zIndex = zIndex; }
 
   LayerImage* layer() const { return m_layer; }
   Image* image() const { return m_data->image(); }
@@ -68,6 +70,7 @@ private:
   LayerImage* m_layer;
   frame_t m_frame; // Frame position
   CelDataRef m_data;
+  int16_t m_zIndex = 0;
 
   Cel();
   DISABLE_COPYING(Cel);

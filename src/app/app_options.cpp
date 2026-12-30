@@ -55,6 +55,8 @@ AppOptions::AppOptions(int argc, const char* argv[])
   , m_splitLayers(m_po.add("split-layers")
                       .description("Import each layer of the next given sprite "
                                    "as\na separated image in the sheet"))
+  , m_splitTags(m_po.add("split-tags").description("Save/export each tag as a separate animation/group"))
+  , m_splitSlices(m_po.add("split-slices").description("Save each slice as a separate file"))
   , m_layer(m_po.add("layer")
                 .alias("import-layer")
                 .requiresValue("<name>")
@@ -82,6 +84,9 @@ AppOptions::AppOptions(int argc, const char* argv[])
   , m_listTags(m_po.add("list-tags")
                    .description("List tags of the next given sprite sprite\nor "
                                 "include frame tags in JSON data"))
+  , m_listSlices(m_po.add("list-slices")
+                     .description("List slices of the next given sprite\nor "
+                                  "include slices in JSON data"))
   , m_verbose(m_po.add("verbose").mnemonic('v').description("Explain what is being done"))
   , m_debug(m_po.add("debug").description("Extreme verbose mode and\ncopy log to desktop"))
   , m_help(m_po.add("help").mnemonic('?').description("Display this help and exits"))

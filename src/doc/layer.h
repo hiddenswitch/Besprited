@@ -101,6 +101,7 @@ public:
   void setContinuous(bool state) { switchFlags(LayerFlags::Continuous, state); }
   void setCollapsed(bool state) { switchFlags(LayerFlags::Collapsed, state); }
   void setExpanded(bool state) { switchFlags(LayerFlags::Collapsed, !state); }
+  void setReference(bool state) { switchFlags(LayerFlags::Reference, state); }
 
   const std::optional<Uuid>& uuid() const { return m_uuid; }
   void setUuid(const std::optional<Uuid>& uuid) { m_uuid = uuid; }

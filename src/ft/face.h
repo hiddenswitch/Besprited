@@ -92,7 +92,7 @@ public:
 
 protected:
   FT_Face m_face;
-  bool m_antialias;
+  bool m_antialias = false;
   Cache m_cache;
 
 private:
@@ -121,6 +121,16 @@ public:
 
     for (; it != end; ++it)
     {
+      if (*it == '\n')
+      {
+        x = 0;
+        y += std::max(1.0, this->height());
+        prev_glyph = 0;
+        continue;
+      }
+      if (*it == '\r')
+        continue;
+
       FT_UInt glyph_index = m_cache.getGlyphIndex(m_face, *it);
 
       if (use_kerning && prev_glyph && glyph_index)
@@ -161,10 +171,12 @@ public:
     forEachGlyph(str,
                  [&](Glyph& glyph)
                  {
-                   bounds |=
-                       gfx::Rect(static_cast<int>(glyph.x + glyph.bearingX), static_cast<int>(glyph.y + glyph.offsetY),
-                                 static_cast<int>(glyph.ft_glyph->advance.x / static_cast<double>(1 << 16)),
-                                 static_cast<int>(glyph.bitmap->rows));
+                   const int advW = static_cast<int>(glyph.ft_glyph->advance.x / static_cast<double>(1 << 16));
+                   const int bmpW = glyph.bitmap ? static_cast<int>(glyph.bitmap->width) : 0;
+                   const int bmpH = glyph.bitmap ? static_cast<int>(glyph.bitmap->rows) : 0;
+                   bounds |= gfx::Rect(static_cast<int>(glyph.x + glyph.bearingX),
+                                       static_cast<int>(glyph.y + glyph.offsetY),
+                                       std::max(advW, bmpW), std::max(bmpH, 1));
                  });
 
     return bounds;
@@ -195,8 +207,8 @@ public:
 
     if (ft_glyph->format != FT_GLYPH_FORMAT_BITMAP)
     {
-      err = FT_Glyph_To_Bitmap(&ft_glyph, FT_RENDER_MODE_NORMAL, 0, 1);
-      if (!err)
+      err = FT_Glyph_To_Bitmap(&ft_glyph, antialias ? FT_RENDER_MODE_NORMAL : FT_RENDER_MODE_MONO, 0, 1);
+      if (err)
       {
         FT_Done_Glyph(ft_glyph);
         return nullptr;

@@ -164,6 +164,21 @@ void MainWindow::alternateToolbar()
   remapWindow();
 }
 
+void MainWindow::toggleColorBar()
+{
+  if (!m_colorBar)
+    return;
+  m_colorBar->setVisible(!m_colorBar->isVisible());
+  if (auto* ph = colorBarPlaceholder())
+    ph->setVisible(m_colorBar->isVisible());
+  layout();
+}
+
+bool MainWindow::isColorBarVisible() const
+{
+  return m_colorBar && m_colorBar->isVisible();
+}
+
 void MainWindow::alternateTouchbar()
 {
   auto left = !Preferences::instance().touchBar.alternatePosition();

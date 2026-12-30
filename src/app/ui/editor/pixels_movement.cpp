@@ -32,6 +32,7 @@
 #include "doc/algorithm/flip_image.h"
 #include "doc/algorithm/rotate.h"
 #include "doc/algorithm/rotsprite.h"
+#include "doc/algorithm/skew_image.h"
 #include "doc/blend_internals.h"
 #include "doc/cel.h"
 #include "doc/image.h"
@@ -531,6 +532,40 @@ void PixelsMovement::dropImageTemporarily()
 
     update_screen_for_document(m_document);
   }
+}
+
+void PixelsMovement::skew(double skewXDegrees, double skewYDegrees)
+{
+  if (!m_originalImage || (std::abs(skewXDegrees) < 1e-4 && std::abs(skewYDegrees) < 1e-4))
+    return;
+
+  doc::ImageRef sheared = doc::algorithm::skew_image(m_originalImage, skewXDegrees, skewYDegrees);
+  if (!sheared)
+    return;
+  doc::ImageRef shearedMask =
+      m_initialMask && m_initialMask->bitmap()
+          ? doc::algorithm::skew_image(m_initialMask->bitmap(), skewXDegrees, skewYDegrees)
+          : nullptr;
+
+  delete m_originalImage;
+  m_originalImage = Image::createCopy(sheared.get());
+  if (shearedMask && m_initialMask)
+  {
+    m_initialMask->replace(gfx::Rect(m_initialMask->bounds().origin(), m_originalImage->size()));
+    doc::clear_image(m_initialMask->bitmap(), 0);
+    doc::copy_image(m_initialMask->bitmap(), shearedMask.get(), 0, 0);
+  }
+
+  gfx::RectF b = m_currentData.bounds();
+  b.w = double(m_originalImage->width());
+  b.h = double(m_originalImage->height());
+  m_currentData.bounds(b);
+  m_initialData = m_currentData;
+
+  redrawExtraImage();
+  redrawCurrentMask();
+  updateDocumentMask();
+  update_screen_for_document(m_document);
 }
 
 void PixelsMovement::dropImage()

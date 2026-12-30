@@ -127,6 +127,7 @@ private:
   class SymmetryField;
   class SymmetryOptionsField;
   class ZoomOptionsField;
+  class DynamicsField;
 
   BrushTypeField* m_brushType;
   BrushAngleField* m_brushAngle;
@@ -160,6 +161,7 @@ private:
   SymmetryField* m_symmetry;
   SymmetryOptionsField* m_symmetryOptions;
   ZoomOptionsField* m_zoomOptions;
+  DynamicsField* m_dynamics;
   base::ScopedConnection m_sizeConn;
   base::ScopedConnection m_angleConn;
   base::ScopedConnection m_opacityConn;

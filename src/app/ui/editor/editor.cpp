@@ -50,6 +50,7 @@
 #include "doc/doc.h"
 #include "doc/document_event.h"
 #include "doc/mask_boundaries.h"
+#include "she/font.h"
 #include "she/surface.h"
 #include "she/system.h"
 #include "ui/ui.h"
@@ -733,6 +734,10 @@ void Editor::drawSpriteUnclippedRect(ui::Graphics* g, const gfx::Rect& _rc)
   if (m_document->getMaskBoundaries())
     drawMask(g);
 
+  // Draw on-canvas slice overlays (bounds, 9-patch center guides, pivot crosshair, label)
+  if (m_docPref.show.slices() && m_globPref.show.showExtras() && !m_sprite->slices().empty())
+    drawSlices(g);
+
   // Post-render decorator.
   if ((m_flags & kShowDecorators) && m_decorator)
   {
@@ -787,6 +792,106 @@ void Editor::drawSpriteClipped(const gfx::Region& updateRegion, bool onlyChanged
  * regenerate boundaries, use the sprite_generate_mask_boundaries()
  * routine.
  */
+void Editor::drawSlices(ui::Graphics* g)
+{
+  if (!m_sprite || m_sprite->slices().empty())
+    return;
+  const int s = ui::guiscale();
+  const gfx::Point origin = bounds().origin();
+  const gfx::Color boxColor = gfx::rgba(0, 140, 255, 220);
+  const gfx::Color centerColor = gfx::rgba(0, 200, 255, 160);
+  const gfx::Color pivotColor = gfx::rgba(255, 210, 40, 235);
+  const gfx::Color labelBg = gfx::rgba(0, 100, 200, 210);
+  const gfx::Color labelFg = gfx::rgba(255, 255, 255, 255);
+
+  for (const auto& sl : m_sprite->slices())
+  {
+    if (sl.keys.empty())
+      continue;
+    const doc::SliceKey* activeKey = &sl.keys.front();
+    for (const auto& k : sl.keys)
+    {
+      if (int(k.frame) <= int(m_frame))
+        activeKey = &k;
+    }
+    const gfx::Rect spriteRc(activeKey->x, activeKey->y, int(activeKey->width), int(activeKey->height));
+    const gfx::Rect screenRc = editorToScreen(spriteRc).offset(-origin);
+    if (screenRc.isEmpty())
+      continue;
+
+    g->drawRect(boxColor, screenRc);
+    // Corner drag handles
+    const int hs = 3 * s;
+    g->fillRect(boxColor, gfx::Rect(screenRc.x - hs / 2, screenRc.y - hs / 2, hs, hs));
+    g->fillRect(boxColor, gfx::Rect(screenRc.x2() - hs / 2, screenRc.y - hs / 2, hs, hs));
+    g->fillRect(boxColor, gfx::Rect(screenRc.x - hs / 2, screenRc.y2() - hs / 2, hs, hs));
+    g->fillRect(boxColor, gfx::Rect(screenRc.x2() - hs / 2, screenRc.y2() - hs / 2, hs, hs));
+
+    // 9-patch center guides
+    if ((sl.flags & 1u) && activeKey->center[2] > 0 && activeKey->center[3] > 0)
+    {
+      const gfx::Rect centerSpr(activeKey->x + int(activeKey->center[0]), activeKey->y + int(activeKey->center[1]),
+                                int(activeKey->center[2]), int(activeKey->center[3]));
+      const gfx::Rect centerScr = editorToScreen(centerSpr).offset(-origin);
+      g->drawVLine(centerColor, centerScr.x, screenRc.y, screenRc.h);
+      g->drawVLine(centerColor, centerScr.x2(), screenRc.y, screenRc.h);
+      g->drawHLine(centerColor, screenRc.x, centerScr.y, screenRc.w);
+      g->drawHLine(centerColor, screenRc.x, centerScr.y2(), screenRc.w);
+    }
+
+    // Pivot crosshair
+    if (sl.flags & 2u)
+    {
+      const gfx::Point pivScr =
+          editorToScreen(gfx::Point(activeKey->x + activeKey->pivot[0], activeKey->y + activeKey->pivot[1])) - origin;
+      const int arm = 4 * s;
+      g->drawHLine(pivotColor, pivScr.x - arm, pivScr.y, arm * 2 + 1);
+      g->drawVLine(pivotColor, pivScr.x, pivScr.y - arm, arm * 2 + 1);
+    }
+
+    // Compact slice name tag above top-left corner
+    if (!sl.name.empty() && font())
+    {
+      const int tw = font()->textLength(sl.name.c_str()) + 4 * s;
+      const int th = font()->height() + 2 * s;
+      const gfx::Rect pill(screenRc.x, std::max(0, screenRc.y - th), tw, th);
+      g->fillRect(labelBg, pill);
+      g->drawString(sl.name, labelFg, gfx::ColorNone, gfx::Point(pill.x + 2 * s, pill.y + s));
+    }
+  }
+}
+
+Editor::SliceHit Editor::hitTestSlice(const gfx::Point& screenPt)
+{
+  SliceHit hit;
+  if (!m_sprite || !m_docPref.show.slices() || !m_globPref.show.showExtras())
+    return hit;
+  const int tol = 5 * ui::guiscale();
+  for (int i = int(m_sprite->slices().size()) - 1; i >= 0; --i)
+  {
+    const auto& sl = m_sprite->slices()[size_t(i)];
+    if (sl.keys.empty())
+      continue;
+    const auto& k = sl.keys.front();
+    const gfx::Rect rc = editorToScreen(gfx::Rect(k.x, k.y, int(k.width), int(k.height)));
+    if (!gfx::Rect(rc).inflate(tol).contains(screenPt))
+      continue;
+    int mask = 0;
+    if (std::abs(screenPt.x - rc.x) <= tol)
+      mask |= 1;
+    else if (std::abs(screenPt.x - rc.x2()) <= tol)
+      mask |= 2;
+    if (std::abs(screenPt.y - rc.y) <= tol)
+      mask |= 4;
+    else if (std::abs(screenPt.y - rc.y2()) <= tol)
+      mask |= 8;
+    hit.sliceIndex = i;
+    hit.edgeMask = mask;
+    return hit;
+  }
+  return hit;
+}
+
 void Editor::drawMask(Graphics* g)
 {
   if ((m_flags & kShowMask) == 0 || !(m_docPref.show.selectionEdges() && m_globPref.show.showExtras()))

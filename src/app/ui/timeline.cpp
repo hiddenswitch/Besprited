@@ -15,6 +15,8 @@
 
 #include "app/app.h"
 #include "app/app_menus.h"
+#include "app/cmd/set_cel_zindex.h"
+#include "app/cmd/set_frame_tag_range.h"
 #include "app/color_utils.h"
 #include "app/commands/command.h"
 #include "app/commands/commands.h"
@@ -112,6 +114,8 @@ enum
   PART_CEL,
   PART_RANGE_OUTLINE,
   PART_FRAME_TAG,
+  PART_FRAME_TAG_LEFT,
+  PART_FRAME_TAG_RIGHT,
 };
 
 struct Timeline::DrawCelData
@@ -386,6 +390,12 @@ bool Timeline::onProcessMessage(Message* msg)
       m_origFrames = docPref().onionskin.nextFrames();
       break;
     }
+    case PART_FRAME_TAG_LEFT:
+      m_state = STATE_MOVING_TAG_LEFT;
+      break;
+    case PART_FRAME_TAG_RIGHT:
+      m_state = STATE_MOVING_TAG_RIGHT;
+      break;
     case PART_HEADER_FRAME:
     {
       bool selectFrame = (mouseMsg->left() || !isFrameActive(m_clk.frame));
@@ -531,10 +541,34 @@ bool Timeline::onProcessMessage(Message* msg)
       }
 
       case STATE_MOVING_ONIONSKIN_RANGE_RIGHT:
+      {
         int newValue = m_origFrames - (m_clk.frame - hit.frame);
         docPref().onionskin.nextFrames(MAX(0, newValue));
         invalidate();
         return true;
+      }
+
+      case STATE_MOVING_TAG_LEFT:
+      case STATE_MOVING_TAG_RIGHT:
+      {
+        FrameTag* tag = m_clk.getFrameTag();
+        if (tag && validFrame(hit.frame))
+        {
+          const frame_t newFrom =
+              (m_state == STATE_MOVING_TAG_LEFT) ? std::min(hit.frame, tag->toFrame()) : tag->fromFrame();
+          const frame_t newTo =
+              (m_state == STATE_MOVING_TAG_RIGHT) ? std::max(hit.frame, tag->fromFrame()) : tag->toFrame();
+          if (newFrom != tag->fromFrame() || newTo != tag->toFrame())
+          {
+            ContextWriter writer(m_context);
+            Transaction tx(writer.context(), "Resize Tag", ModifyDocument);
+            tx.execute(new cmd::SetFrameTagRange(tag, newFrom, newTo));
+            tx.commit();
+            invalidate();
+          }
+        }
+        return true;
+      }
       }
 
       // If the mouse pressed the mouse's button in the separator,
@@ -597,10 +631,11 @@ bool Timeline::onProcessMessage(Message* msg)
 
       MouseMessage* mouseMsg = static_cast<MouseMessage*>(msg);
 
-      if (m_state == STATE_SCROLLING)
+      if (m_state == STATE_SCROLLING || m_state == STATE_MOVING_TAG_LEFT || m_state == STATE_MOVING_TAG_RIGHT)
       {
         m_state = STATE_STANDBY;
         releaseMouse();
+        invalidate();
         return true;
       }
 
@@ -1429,11 +1464,13 @@ void Timeline::setCursor(ui::Message* msg, const Hit& hit)
       ui::set_mouse_cursor(kMoveCursor);
   }
   // Normal state.
-  else if (hit.part == PART_HEADER_ONIONSKIN_RANGE_LEFT || m_state == STATE_MOVING_ONIONSKIN_RANGE_LEFT)
+  else if (hit.part == PART_HEADER_ONIONSKIN_RANGE_LEFT || m_state == STATE_MOVING_ONIONSKIN_RANGE_LEFT ||
+           hit.part == PART_FRAME_TAG_LEFT || m_state == STATE_MOVING_TAG_LEFT)
   {
     ui::set_mouse_cursor(kSizeWCursor);
   }
-  else if (hit.part == PART_HEADER_ONIONSKIN_RANGE_RIGHT || m_state == STATE_MOVING_ONIONSKIN_RANGE_RIGHT)
+  else if (hit.part == PART_HEADER_ONIONSKIN_RANGE_RIGHT || m_state == STATE_MOVING_ONIONSKIN_RANGE_RIGHT ||
+           hit.part == PART_FRAME_TAG_RIGHT || m_state == STATE_MOVING_TAG_RIGHT)
   {
     ui::set_mouse_cursor(kSizeECursor);
   }
@@ -1629,6 +1666,18 @@ void Timeline::drawLayer(ui::Graphics* g, LayerIndex layerIdx)
     g->fillRect(gfx::rgba(doc::rgba_getr(layerColor), doc::rgba_getg(layerColor), doc::rgba_getb(layerColor),
                           doc::rgba_geta(layerColor)),
                 b2);
+    // Crisp left-edge colored tab accent bar (Aseprite 1.3 timeline polish)
+    g->fillRect(gfx::rgba(doc::rgba_getr(layerColor), doc::rgba_getg(layerColor), doc::rgba_getb(layerColor), 255),
+                gfx::Rect(bounds.x, bounds.y, 3 * s, bounds.h));
+  }
+  // Distinct layer-type indicators for Tilemap and Reference layers
+  if (layer->isTilemap())
+  {
+    g->fillRect(gfx::rgba(60, 180, 120, 230), gfx::Rect(bounds.x2() - 5 * s, bounds.y + 2 * s, 3 * s, bounds.h - 4 * s));
+  }
+  else if (layer->isReference())
+  {
+    g->fillRect(gfx::rgba(220, 160, 40, 230), gfx::Rect(bounds.x2() - 5 * s, bounds.y + 2 * s, 3 * s, bounds.h - 4 * s));
   }
 
   const int depth = layer->ancestorDepth();
@@ -1815,6 +1864,15 @@ void Timeline::drawCel(ui::Graphics* g, LayerIndex layerIndex, frame_t frame, Ce
   // Draw decorators to link the activeCel with its links.
   if (data->activeIt != data->end)
     drawCelLinkDecorators(g, bounds, cel, frame, is_active, is_hover, data);
+
+  // Draw cel z-index indicator badge when zIndex != 0 (Aseprite 1.3 timeline UX)
+  if (cel && cel->zIndex() != 0)
+  {
+    const int s = ui::guiscale();
+    const gfx::Color zColor =
+        cel->zIndex() > 0 ? gfx::rgba(70, 200, 120, 235) : gfx::rgba(230, 110, 80, 235);
+    g->fillRect(zColor, gfx::Rect(bounds.x2() - 4 * s, bounds.y + s, 3 * s, 3 * s));
+  }
 }
 
 void Timeline::drawCelLinkDecorators(ui::Graphics* g, const gfx::Rect& bounds, Cel* cel, frame_t frame, bool is_active,
@@ -2321,12 +2379,18 @@ Timeline::Hit Timeline::hitTest(ui::Message* msg, const gfx::Point& mousePos)
     // Is the mouse on the frame tags area?
     else if (getPartBounds(Hit(PART_HEADER_FRAME_TAGS)).contains(mousePos))
     {
+      const int edgeTol = 4 * ui::guiscale();
       for (FrameTag* frameTag : m_sprite->frameTags())
       {
         gfx::Rect bounds = getPartBounds(Hit(PART_FRAME_TAG, LayerIndex(0), 0, frameTag->id()));
         if (bounds.contains(mousePos))
         {
-          hit.part = PART_FRAME_TAG;
+          if (mousePos.x <= bounds.x + edgeTol)
+            hit.part = PART_FRAME_TAG_LEFT;
+          else if (mousePos.x >= bounds.x2() - edgeTol)
+            hit.part = PART_FRAME_TAG_RIGHT;
+          else
+            hit.part = PART_FRAME_TAG;
           hit.frameTag = frameTag->id();
           break;
         }

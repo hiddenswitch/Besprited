@@ -66,4 +66,10 @@ doc::DynamicsState evaluateDynamics(const doc::DynamicsOptions& opts, double pre
   return out;
 }
 
+doc::DynamicsOptions& activeDynamicsOptions()
+{
+  static doc::DynamicsOptions opts;
+  return opts;
+}
+
 } // namespace app::tools

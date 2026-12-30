@@ -12,6 +12,7 @@
 #include "doc/object.h"
 #include "doc/tileset.h"
 #include "doc/with_user_data.h"
+#include "gfx/rect.h"
 
 #include <optional>
 
@@ -44,6 +45,11 @@ public:
   void setTilemapData(TilemapData data) { m_tilemapData = std::move(data); }
   void clearTilemapData() { m_tilemapData.reset(); }
 
+  bool hasPreciseBounds() const { return m_preciseBounds.has_value(); }
+  const std::optional<gfx::RectF>& preciseBounds() const { return m_preciseBounds; }
+  void setPreciseBounds(const gfx::RectF& bounds) { m_preciseBounds = bounds; }
+  void clearPreciseBounds() { m_preciseBounds.reset(); }
+
   virtual size_t getMemSize() const override
   {
     ASSERT(m_image);
@@ -56,6 +62,7 @@ private:
   gfx::Point m_position; // X/Y screen position
   int m_opacity;         // Opacity level
   std::optional<TilemapData> m_tilemapData;
+  std::optional<gfx::RectF> m_preciseBounds;
 };
 
 typedef base::SharedPtr<CelData> CelDataRef;

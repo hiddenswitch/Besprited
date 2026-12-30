@@ -43,6 +43,7 @@
 #include "app/ui_context.h"
 #include "app/ui_context.h"
 #include "app/util/clipboard.h"
+#include "doc/layer_tilemap.h"
 #include "base/bind.h"
 #include "base/scoped_value.h"
 #include "doc/cel.h"
@@ -218,7 +219,9 @@ ColorBar::ColorBar(int align)
   m_paletteInfo->addChild(m_paletteName.get());
   m_paletteInfo->addChild(m_paletteAuthor.get());
   m_paletteInfo->setVisible(false);
+  m_tilesetView.setVisible(false);
   m_palettePlaceholder.addChild(m_paletteInfo.get());
+  m_palettePlaceholder.addChild(&m_tilesetView);
   m_palettePlaceholder.addChild(&m_scrollableView);
   m_palettePlaceholder.addChild(&m_remapButton);
   m_splitter.setId("palette_spectrum_splitter");
@@ -432,6 +435,16 @@ void ColorBar::onActiveSiteChange(const doc::Site& site)
       m_lastDocument->addObserver(this);
 
     hideRemap();
+  }
+
+  const auto* tmLayer = dynamic_cast<const doc::LayerTilemap*>(site.layer());
+  const bool showTileset = (tmLayer && tmLayer->tileset() != nullptr);
+  m_tilesetView.setTileset(showTileset ? tmLayer->tileset() : nullptr,
+                           site.sprite() ? site.sprite()->palette(site.frame()) : nullptr);
+  if (m_tilesetView.isVisible() != showTileset)
+  {
+    m_tilesetView.setVisible(showTileset);
+    layout();
   }
 }
 
