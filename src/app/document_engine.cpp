@@ -13,8 +13,11 @@
 #include "app/cmd/set_frame_tag_name.h"
 #include "app/cmd/set_frame_tag_color.h"
 #include "app/cmd/set_frame_tag_repeat.h"
+#include "app/cmd/set_tile.h"
 #include "app/cmd/slice_cmds.h"
 #include "app/cmd/set_layer_opacity.h"
+#include "doc/layer_tilemap.h"
+#include "doc/tileset.h"
 
 #include <algorithm>
 #include "app/cmd/set_layer_name.h"
@@ -93,6 +96,7 @@ std::string serializeWorkshopLayerJson(const doc::Sprite* sprite, const doc::Lay
   const int parentIdx = hasGroupParent ? int(sprite->layerToIndex(parent)) : -1;
   const std::string parentPath = hasGroupParent ? parent->fullPath() : std::string();
   const bool isGroup = layer->isFolder();
+  const bool isTilemap = layer->isTilemap();
   const int opacity = isGroup ? static_cast<const doc::LayerFolder*>(layer)->opacity()
                               : (layer->isImage() ? static_cast<const doc::LayerImage*>(layer)->opacity() : 255);
   const doc::BlendMode bm =
@@ -106,7 +110,7 @@ std::string serializeWorkshopLayerJson(const doc::Sprite* sprite, const doc::Lay
      << "\"index\":" << idx << ","
      << "\"name\":\"" << escapeWorkshopJsonString(layer->name()) << "\","
      << "\"path\":\"" << escapeWorkshopJsonString(layer->fullPath()) << "\","
-     << "\"kind\":\"" << (isGroup ? "group" : "image") << "\","
+     << "\"kind\":\"" << (isGroup ? "group" : (isTilemap ? "tilemap" : "image")) << "\","
      << "\"depth\":" << layer->ancestorDepth() << ","
      << "\"parentIndex\":" << parentIdx << ","
      << "\"parentPath\":\"" << escapeWorkshopJsonString(parentPath) << "\","
@@ -119,7 +123,10 @@ std::string serializeWorkshopLayerJson(const doc::Sprite* sprite, const doc::Lay
      << "\"childCount\":" << childCount << ","
      << "\"opacity\":" << opacity << ","
      << "\"blendMode\":\"" << escapeWorkshopJsonString(doc::blend_mode_to_string(bm)) << "\","
-     << "\"hasCel\":" << (hasCel ? "true" : "false") << "}";
+     << "\"hasCel\":" << (hasCel ? "true" : "false");
+  if (isTilemap)
+    os << ",\"tilesetIndex\":" << static_cast<const doc::LayerTilemap*>(layer)->tilesetIndex();
+  os << "}";
   return os.str();
 }
 
@@ -509,6 +516,17 @@ static void applyScript(doc::Sprite* sprite, DocumentApi& api, Transaction& tx, 
           tx.execute(new cmd::SetSliceName(sprite, size_t(index), name));
         tx.execute(new cmd::SetSliceKey(sprite, size_t(index), key, flags));
       }
+    }
+    else if (op == "Z")
+    {
+      auto* tmLayer = dynamic_cast<doc::LayerTilemap*>(layer());
+      if (!tmLayer || !tmLayer->isEditableHierarchy())
+        throw std::runtime_error("Tile edit requires an editable tilemap layer");
+      const int f = frame();
+      const int txPos = number(0, 65535);
+      const int tyPos = number(0, 65535);
+      const doc::tile_t tileVal = color();
+      tx.execute(new cmd::SetTile(tmLayer, f, txPos, tyPos, tileVal));
     }
     else if (op == "I")
     {
@@ -1040,6 +1058,36 @@ std::string DocumentEngine::layers(const doc::Sprite* sprite, const doc::Layer* 
           }
         }
     }
+  os << "],\"slices\":[";
+  for (size_t i = 0; i < sprite->slices().size(); ++i)
+  {
+    if (i > 0)
+      os << ",";
+    const auto& sl = sprite->slices()[i];
+    os << "{\"name\":\"" << escapeWorkshopJsonString(sl.name) << "\",\"flags\":" << sl.flags;
+    if (!sl.keys.empty())
+    {
+      const auto& k = sl.keys.front();
+      os << ",\"bounds\":{\"x\":" << k.x << ",\"y\":" << k.y << ",\"width\":" << k.width
+         << ",\"height\":" << k.height << "}";
+      if (sl.flags & 1u)
+        os << ",\"center\":{\"x\":" << k.center[0] << ",\"y\":" << k.center[1]
+           << ",\"width\":" << k.center[2] << ",\"height\":" << k.center[3] << "}";
+      if (sl.flags & 2u)
+        os << ",\"pivot\":{\"x\":" << k.pivot[0] << ",\"y\":" << k.pivot[1] << "}";
+    }
+    os << "}";
+  }
+  os << "],\"tilesets\":[";
+  for (size_t i = 0; i < sprite->tilesets().size(); ++i)
+  {
+    if (i > 0)
+      os << ",";
+    const auto& ts = sprite->tilesets()[i];
+    os << "{\"id\":" << ts->id << ",\"name\":\"" << escapeWorkshopJsonString(ts->name) << "\""
+       << ",\"tileWidth\":" << ts->tileWidth << ",\"tileHeight\":" << ts->tileHeight
+       << ",\"tileCount\":" << ts->tiles.size() << "}";
+  }
   os << "]}";
 
   return os.str();

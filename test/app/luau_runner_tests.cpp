@@ -15,10 +15,12 @@
 #include "doc/frame_tag.h"
 #include "doc/image.h"
 #include "doc/layer.h"
+#include "doc/layer_tilemap.h"
 #include "doc/palette.h"
 #include "doc/primitives.h"
 #include "doc/sprite.h"
 #include "doc/test_context.h"
+#include "doc/tileset.h"
 #include "render/render.h"
 
 #include <chrono>
@@ -343,4 +345,69 @@ TEST(LuauRunner, SnapshotBudgetPlanBudgetAndErrorTruncation)
       EXPECT_EQ(size_t(2048), std::string(e.what()).size());
     }
   }
+}
+
+// 8. Luau tilemap inspection & tile editing (Z opcode) + DocumentEngine::layers slices/tilesets metadata + undo.
+TEST(LuauRunner, TilemapLayerReadWriteAndUndo)
+{
+  ensureAppInitialized();
+  TestContextT<app::Context> ctx;
+  ScopedDocument doc(static_cast<app::Document*>(ctx.documents().add(8, 8, ColorMode::RGB)));
+  Sprite* sprite = doc->sprite();
+
+  auto ts = std::make_unique<doc::Tileset>();
+  ts->id = 0;
+  ts->name = "Terrain";
+  ts->tileWidth = 4;
+  ts->tileHeight = 4;
+  auto emptyTile = ImageRef(Image::create(IMAGE_RGB, 4, 4));
+  emptyTile->clear(0);
+  auto redTile = ImageRef(Image::create(IMAGE_RGB, 4, 4));
+  redTile->clear(rgba(220, 30, 40, 255));
+  ts->tiles.push_back(emptyTile);
+  ts->tiles.push_back(redTile);
+  sprite->addTileset(std::move(ts));
+
+  auto* tm = new doc::LayerTilemap(sprite, 0);
+  tm->setName("Ground");
+  sprite->folder()->addLayer(tm);
+
+  doc::TilemapData td;
+  td.width = 2;
+  td.height = 2;
+  td.tiles = {0, 0, 0, 0};
+  auto cel = std::make_shared<Cel>(0, td.rasterize(sprite, tm->tileset()));
+  cel->data()->setTilemapData(td);
+  tm->addCel(cel);
+
+  const std::string layersJson = DocumentEngine::layers(sprite, tm, 0);
+  EXPECT_NE(std::string::npos, layersJson.find("\"kind\":\"tilemap\""));
+  EXPECT_NE(std::string::npos, layersJson.find("\"tilesets\":[{\"id\":0,\"name\":\"Terrain\""));
+  EXPECT_NE(std::string::npos, layersJson.find("\"slices\":[]"));
+
+  LuauRequest req;
+  req.source = R"LUAU(
+    local s = app.activeSprite
+    local tm = s.layers[2]
+    assert(tm.isTilemap == true and tm.tilesetIndex == 0)
+    local c = tm:cel(1)
+    assert(c:getTile(1, 0) == 0)
+    c:setTile(1, 0, 1)
+    assert(c:getTile(1, 0) == 1)
+  )LUAU";
+  const LuauResult res = runLuauDrawingScript(sprite, req);
+  EXPECT_NE(std::string::npos, res.plan.find("Z 1 0 1 0 1")) << res.plan;
+
+  DocumentEngine engine(ctx);
+  {
+    std::istringstream apply("S1 1 script -1 -1 -1 -1 -1 -1 " + res.plan);
+    engine.structure(apply, true);
+  }
+  EXPECT_EQ(1u, tm->cel(0)->data()->tilemapData()->getTile(1, 0));
+
+  {
+    std::istringstream undo("S1 2 undo 1 -1 -1 -1 -1 -1 ");
+    engine.structure(undo, true);
+  }
+  EXPECT_EQ(0u, tm->cel(0)->data()->tilemapData()->getTile(1, 0));
 }

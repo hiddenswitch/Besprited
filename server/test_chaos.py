@@ -1342,6 +1342,293 @@ async def run_recover_telemetry_and_managed_failure_tests(worker: str):
     print("Recover corruption matrix, telemetry error span & managed failure tests passed")
 
 
+async def run_reliability_and_capabilities_tests(worker: str):
+    """Cover eager worker check, capability negotiation, 1012 session renewal, native export RPC, and ephemeral presence."""
+    import base64
+    from documents import digest as doc_digest, run as run_server
+
+    with tempfile.TemporaryDirectory(prefix="besprited-rel-cap-") as td:
+        root = Path(td)
+        art = root / "cap.aseprite"
+        art.write_bytes(blank(8, 8))
+
+        # 1. Eager worker validation in managed.acquire (fails before spawning any daemon)
+        try:
+            acquire({"file": str(art), "worker": "/nonexistent/besprited-worker", "actor": "a"})
+        except ValueError as err:
+            assert "not found or not executable" in str(err), err
+        else:
+            raise AssertionError("Expected ValueError for nonexistent worker executable")
+
+        # 2. Live server: capability negotiation, native exports (psd/svg/css/aseprite), and ephemeral presence
+        port = free_port()
+        origin = f"http://127.0.0.1:{port}"
+        tok_full = secrets.token_hex(24)
+        tok_ro = secrets.token_hex(24)
+        cfg_path = root / "cfg.json"
+        cfg = {
+            "documents": {"doc": str(art)},
+            "origins": [origin],
+            "idleSeconds": 30,
+            "sessionSeconds": 60,
+            "principals": {
+                doc_digest(tok_full.encode()): {
+                    "name": "alice",
+                    "access": {"doc": ["read", "edit", "export", "script"]},
+                },
+                doc_digest(tok_ro.encode()): {
+                    "name": "bob",
+                    "access": {"doc": ["read"]},
+                },
+            },
+        }
+        cfg_path.write_text(json.dumps(cfg))
+        ready_evt = asyncio.Event()
+        srv_task = asyncio.create_task(run_server(cfg, worker, root / "state", port, cfg_path, ready=ready_evt.set))
+        ws_url = f"ws://127.0.0.1:{port}/documents"
+        try:
+            await asyncio.wait_for(ready_evt.wait(), 10)
+
+            # Peer A joins with full capabilities; Peer B joins with legacy capabilities=[]
+            ws_a = await connect(ws_url, origin=origin, subprotocols=["besprited.v1"])
+            await ws_a.send(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "document": "doc",
+                        "token": tok_full,
+                        "verified": True,
+                        "headless": True,
+                        "capabilities": ["slices-v1", "tilemaps-v1", "export-v1", "presence-v1"],
+                    }
+                )
+            )
+            raw_join_a = await ws_a.recv()
+            hdr_len = int.from_bytes(raw_join_a[:4], "big")
+            join_a = json.loads(raw_join_a[4 : 4 + hdr_len])
+            assert "export-v1" in join_a["capabilities"] and "presence-v1" in join_a["capabilities"]
+            gen = join_a["generation"]
+
+            ws_b = await connect(ws_url, origin=origin, subprotocols=["besprited.v1"])
+            await ws_b.send(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "document": "doc",
+                        "token": tok_ro,
+                        "verified": True,
+                        "headless": True,
+                        "watchPresence": True,
+                        "capabilities": [],
+                    }
+                )
+            )
+            raw_join_b = await ws_b.recv()
+            hdr_len_b = int.from_bytes(raw_join_b[:4], "big")
+            join_b = json.loads(raw_join_b[4 : 4 + hdr_len_b])
+            assert len(join_b["peers"]) == 2
+
+            # Presence: Peer A updates cursor/tool -> Peer B receives ephemeral presence broadcast (rev stays 0!)
+            await ws_a.send(
+                json.dumps(
+                    {
+                        "id": "pres-1",
+                        "generation": gen,
+                        "action": "presence",
+                        "layer": 0,
+                        "frame": 0,
+                        "cursor": [3, 4],
+                        "tool": "pencil",
+                    }
+                )
+            )
+            # Drain Peer A's messages until reply for pres-1
+            got_pres_reply = None
+            for _ in range(5):
+                m = json.loads(await asyncio.wait_for(ws_a.recv(), 3))
+                if m.get("type") == "reply" and m.get("id") == "pres-1":
+                    got_pres_reply = m
+                    break
+            assert got_pres_reply and got_pres_reply.get("ok") is True
+
+            got_pres_b = None
+            for _ in range(5):
+                m = json.loads(await asyncio.wait_for(ws_b.recv(), 3))
+                if m.get("type") == "presence" and any(p.get("cursor") == [3, 4] for p in m["peers"]):
+                    got_pres_b = m
+                    break
+            assert got_pres_b is not None
+
+            # Paint one pixel then test native export RPC (psd, svg, css, aseprite) + export denied for bob!
+            await ws_a.send(
+                json.dumps(
+                    {
+                        "id": "p-1",
+                        "generation": gen,
+                        "action": "paint",
+                        "base": 0,
+                        "frame": 0,
+                        "native": False,
+                        "pixels": [[0, 2, 2, pack_rgba(255, 64, 32)]],
+                    }
+                )
+            )
+            for _ in range(5):
+                m = json.loads(await asyncio.wait_for(ws_a.recv(), 3))
+                if m.get("type") == "reply" and m.get("id") == "p-1":
+                    assert m["revision"] == 1
+                    break
+
+            for fmt, magic in [
+                ("psd", b"8BPS"),
+                ("svg", b"<svg"),
+                ("css", b"box-shadow"),
+                ("aseprite", b"\xe0\xa5"),
+            ]:
+                await ws_a.send(json.dumps({"id": f"exp-{fmt}", "generation": gen, "action": "export", "format": fmt}))
+                rep = None
+                for _ in range(5):
+                    m = json.loads(await asyncio.wait_for(ws_a.recv(), 5))
+                    if m.get("type") == "reply" and m.get("id") == f"exp-{fmt}":
+                        rep = m
+                        break
+                assert rep and "bytesBase64" in rep, rep
+                raw_bytes = base64.b64decode(rep["bytesBase64"])
+                if fmt == "aseprite":
+                    assert raw_bytes[4:6] == magic
+                else:
+                    assert magic in raw_bytes, (fmt, raw_bytes[:64])
+
+            # Non-exporter bob is denied export
+            await ws_b.send(json.dumps({"id": "exp-deny", "generation": gen, "action": "export", "format": "svg"}))
+            deny_rep = None
+            for _ in range(5):
+                m = json.loads(await asyncio.wait_for(ws_b.recv(), 3))
+                if m.get("type") == "reply" and m.get("id") == "exp-deny":
+                    deny_rep = m
+                    break
+            assert deny_rep and "Export denied" in deny_rep.get("error", "")
+
+            # Capability enforcement: Peer A commits a slice (K op) -> legacy Peer B (capabilities=[]) gets closed with 1008!
+            await ws_a.send(
+                json.dumps(
+                    {
+                        "id": "slice-1",
+                        "generation": gen,
+                        "action": "lua",
+                        "base": 1,
+                        "expectedRevision": 1,
+                        "source": 'local sl = app.activeSprite:newSlice(Rectangle(0, 0, 4, 4)); sl.name = "Box"',
+                    }
+                )
+            )
+            closed_code_b = None
+            try:
+                for _ in range(10):
+                    await asyncio.wait_for(ws_b.recv(), 3)
+            except ConnectionClosed as exc:
+                closed_code_b = exc.code
+            assert closed_code_b == 1008, f"Expected 1008 upgrade close for legacy peer, got {closed_code_b}"
+
+            # A new legacy client (capabilities=[]) trying to join after a K slice commit is rejected with 1008!
+            async with connect(ws_url, origin=origin, subprotocols=["besprited.v1"]) as ws_c:
+                await ws_c.send(
+                    json.dumps(
+                        {
+                            "version": 1,
+                            "document": "doc",
+                            "token": tok_ro,
+                            "verified": True,
+                            "headless": True,
+                            "capabilities": [],
+                        }
+                    )
+                )
+                try:
+                    await asyncio.wait_for(ws_c.recv(), 3)
+                except ConnectionClosed as exc:
+                    assert exc.code == 1008
+                else:
+                    raise AssertionError("Expected 1008 for legacy client missing slices-v1")
+
+            await ws_a.close()
+        finally:
+            srv_task.cancel()
+            await asyncio.gather(srv_task, return_exceptions=True)
+
+        # 3. Mid-flight 1012 Renew session: server with sessionSeconds=0.15 closes with 1012; client resumes & replays op id with zero duplicates!
+        port2 = free_port()
+        origin2 = f"http://127.0.0.1:{port2}"
+        cfg2_path = root / "cfg2.json"
+        cfg2 = {
+            "documents": {"doc": str(art)},
+            "origins": [origin2],
+            "idleSeconds": 30,
+            "sessionSeconds": 0.15,
+            "principals": {
+                doc_digest(tok_full.encode()): {
+                    "name": "alice",
+                    "access": {"doc": ["read", "edit", "export"]},
+                },
+            },
+        }
+        cfg2_path.write_text(json.dumps(cfg2))
+        ready2 = asyncio.Event()
+        srv2 = asyncio.create_task(run_server(cfg2, worker, root / "state2", port2, cfg2_path, ready=ready2.set))
+        ws_url2 = f"ws://127.0.0.1:{port2}/documents"
+        try:
+            await asyncio.wait_for(ready2.wait(), 10)
+            p1 = ChaosPeer("alice", tok_full, ws_url2, "doc", origin2)
+            await p1.connect()
+            op_id, r1 = await p1.call(
+                {"action": "paint", "base": 0, "frame": 0, "native": False, "pixels": [[0, 1, 1, pack_rgba(9, 8, 7)]]}
+            )
+            assert r1["revision"] == 1
+            # Wait past sessionSeconds=0.15 -> next request triggers 1012 Renew session
+            await asyncio.sleep(0.22)
+            await p1.ws.send(json.dumps({"id": "after-exp", "generation": p1.generation, "action": "status"}))
+            await asyncio.wait_for(p1.ws.wait_closed(), 3)
+            assert p1.ws.close_code == 1012, f"Expected 1012 Renew session, got {p1.ws.close_code}"
+            await p1.close()
+
+            # Reconnect and replay the same op_id -> idempotent duplicate, revision remains 1!
+            async with connect(ws_url2, origin=origin2, subprotocols=["besprited.v1"]) as ws_r:
+                await ws_r.send(
+                    json.dumps(
+                        {
+                            "version": 1,
+                            "document": "doc",
+                            "token": tok_full,
+                            "verified": True,
+                            "headless": True,
+                        }
+                    )
+                )
+                raw_jr = await ws_r.recv()
+                jr = json.loads(raw_jr[4 : 4 + int.from_bytes(raw_jr[:4], "big")])
+                assert jr["revision"] == 1
+                await ws_r.send(
+                    json.dumps(
+                        {
+                            "id": op_id,
+                            "generation": jr["generation"],
+                            "action": "paint",
+                            "base": 0,
+                            "frame": 0,
+                            "native": False,
+                            "pixels": [[0, 1, 1, pack_rgba(9, 8, 7)]],
+                        }
+                    )
+                )
+                dup = json.loads(await asyncio.wait_for(ws_r.recv(), 3))
+                assert dup["type"] == "reply" and dup.get("duplicate") is True and dup["revision"] == 1, dup
+        finally:
+            srv2.cancel()
+            await asyncio.gather(srv2, return_exceptions=True)
+
+    print("Reliability (eager worker, capabilities, 1012 renewal) & capabilities (export RPC, presence) passed")
+
+
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("worker", help="Path to besprited-document-server executable")
@@ -1355,6 +1642,7 @@ async def main():
     await run_http_security_and_limits_test(worker)
     await run_protocol_validation_and_worker_edge_tests(worker)
     await run_recover_telemetry_and_managed_failure_tests(worker)
+    await run_reliability_and_capabilities_tests(worker)
     run_managed_flock_stampede(worker)
     run_managed_edge_cases(worker)
 

@@ -60,6 +60,9 @@ def acquire(options):
     source = Path(options["file"]).absolute()
     if source.is_symlink() or source.suffix not in (".ase", ".aseprite"):
         raise ValueError("Use a regular .ase or .aseprite file")
+    worker = Path(options["worker"])
+    if not worker.is_file() or not os.access(worker, os.X_OK):
+        raise ValueError("Document worker executable not found or not executable")
     source = source.resolve()
     key = digest(os.fsencode(source))
     root = Path(

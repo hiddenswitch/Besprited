@@ -51,9 +51,34 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+SERVER_CAPABILITIES = ("slices-v1", "tilemaps-v1", "export-v1", "presence-v1")
+
+
+def event_capabilities(event):
+    """Return protocol capabilities required to replay a journal event."""
+    structure = event.get("structure")
+    if not isinstance(structure, str):
+        return ()
+    parts = structure.split(" ", 9)
+    if len(parts) < 10 or parts[2] != "script":
+        return ()
+    tokens = parts[9].split()
+    caps = []
+    if "K" in tokens:
+        caps.append("slices-v1")
+    if "Z" in tokens:
+        caps.append("tilemaps-v1")
+    return tuple(caps)
+
+
 def structure_digest(meta):
-    # Preserve journal verification for documents created before indexed paint.
-    topology = {k: v for k, v in meta.items() if k != "transparentIndex"}
+    # Preserve journal verification for documents created before indexed paint,
+    # slices, or tilemaps metadata were added to DocumentEngine::layers.
+    topology = {
+        k: v
+        for k, v in meta.items()
+        if k not in ("transparentIndex", "slices", "tilesets")
+    }
     return digest(json.dumps(topology, sort_keys=True).encode())
 
 
@@ -260,6 +285,10 @@ class Document(NativeWorker):
         fcntl.flock(self.guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.lock = asyncio.Lock()
         self.clients = set()
+        self.client_caps = {}
+        self.client_ids = {}
+        self.presence = {}
+        self.presence_watchers = set()
         self.export_watchers = set()
         self.db = sqlite3.connect(state / "journal.db")
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -883,6 +912,17 @@ class Document(NativeWorker):
                     await publication
                     raise
             return {"revision": rev, "saved": self.saved}
+        if action == "export":
+            fmt = r.get("format")
+            if fmt not in ("psd", "svg", "css", "aseprite", "tileset-png"):
+                raise ValueError(
+                    "Unsupported export format (expected psd, svg, css, aseprite, or tileset-png)"
+                )
+            layer_idx = r.get("layer", -1)
+            if type(layer_idx) is not int or not -1 <= layer_idx <= 65535:
+                raise ValueError("Invalid layer index for export")
+            exported = await worker.rpc(f"export {fmt} {layer_idx}")
+            return dict(exported, revision=rev)
         raise ValueError("Unsupported read action")
 
     async def query(self, user, rights, r, authorized):
@@ -911,7 +951,7 @@ class Document(NativeWorker):
     def validate_read(self, r, rights, rev):
         if r.get("generation") != self.generation:
             raise ValueError("Wrong generation")
-        if r["action"] == "save" and "export" not in rights:
+        if r["action"] in ("save", "export") and "export" not in rights:
             raise ValueError("Export denied")
         if (
             "draftBase" in r
@@ -1097,6 +1137,27 @@ class Document(NativeWorker):
             elif r.get("verified") and self.raster_checkpoint:
                 cursor, source_hash, source = self.raster_checkpoint
             snapshot = b"" if resume or r.get("headless") else source
+            changes = [self.change(e) for e in self.history[cursor:]]
+            req_caps_set = {
+                cap for e in self.history[cursor:] for cap in event_capabilities(e)
+            }
+            if self.meta.get("slices"):
+                req_caps_set.add("slices-v1")
+            if self.meta.get("tilesets"):
+                req_caps_set.add("tilemaps-v1")
+            req_caps = sorted(req_caps_set)
+            client_caps = r.get("capabilities")
+            if client_caps is not None:
+                if not isinstance(client_caps, list) or not all(
+                    isinstance(c, str) for c in client_caps
+                ):
+                    raise ValueError("Invalid client capabilities")
+                missing = sorted(set(req_caps) - set(client_caps))
+                if missing:
+                    raise ValueError(
+                        "Client missing required document capabilities: "
+                        + ", ".join(missing)
+                    )
             return {
                 "snapshotRevision": cursor,
                 "snapshotHash": source_hash,
@@ -1107,11 +1168,13 @@ class Document(NativeWorker):
                 "generation": self.generation,
                 "revision": rev,
                 "saved": self.saved,
+                "capabilities": list(SERVER_CAPABILITIES),
+                "requiredCapabilities": req_caps,
                 "meta": self.meta,
                 "bytes": snapshot
                 if r.get("binary")
                 else base64.b64encode(snapshot).decode(),
-                "changes": [self.change(e) for e in self.history[cursor:]],
+                "changes": changes,
             }
         if r.get("generation") != self.generation:
             raise ValueError("Wrong generation")
@@ -1196,17 +1259,75 @@ class Document(NativeWorker):
             # No other request can observe the staged transaction.
             await self.close()
             raise
-        self.broadcast(self.change(event))
+        req_caps = event_capabilities(event)
+        if req_caps:
+            self.broadcast(self.change(event), required=req_caps)
+        else:
+            self.broadcast(self.change(event))
         return dict(result, revision=rev + 1)
 
-    def broadcast(self, event, subscribers=None):
+    def broadcast(self, event, subscribers=None, required=()):
+        req_set = set(required)
+        client_caps = getattr(self, "client_caps", {}) if req_set else None
         for queue in self.clients if subscribers is None else subscribers:
+            caps = client_caps.get(queue) if client_caps else None
+            if req_set and caps is not None and not req_set.issubset(caps):
+                missing = sorted(req_set - caps)
+                while not queue.empty():
+                    queue.get_nowait()
+                queue.put_nowait(("upgrade", missing))
+                continue
             if queue.full():
                 while not queue.empty():
                     queue.get_nowait()
                 queue.put_nowait(None)
             else:
                 queue.put_nowait(event)
+
+    def broadcast_ephemeral(self, event, exclude=None):
+        """Best-effort broadcast to presence subscribers; never triggers a 1013 resync."""
+        for queue in self.presence_watchers:
+            if queue is exclude or queue.qsize() >= 32:
+                continue
+            with suppress(asyncio.QueueFull):
+                queue.put_nowait(event)
+
+    def update_presence(self, client_id, actor, payload):
+        entry = dict(self.presence.get(client_id, {"clientId": client_id, "actor": actor}))
+        entry["actor"] = actor
+        if "layer" in payload:
+            layer = payload["layer"]
+            entry["layer"] = None if layer is None else require_int(layer, 65535)
+        if "frame" in payload:
+            frame = payload["frame"]
+            entry["frame"] = None if frame is None else require_int(frame, 65535)
+        if "cursor" in payload:
+            cur = payload["cursor"]
+            if cur is None:
+                entry["cursor"] = None
+            elif (
+                isinstance(cur, list)
+                and len(cur) == 2
+                and all(type(n) is int and -65535 <= n <= 65535 for n in cur)
+            ):
+                entry["cursor"] = cur
+            else:
+                raise ValueError("Invalid presence cursor")
+        if "tool" in payload:
+            tool = payload["tool"]
+            if tool is None:
+                entry["tool"] = None
+            elif (
+                isinstance(tool, str)
+                and 1 <= len(tool) <= 32
+                and all(32 <= ord(c) < 127 for c in tool)
+            ):
+                entry["tool"] = tool
+            else:
+                raise ValueError("Invalid presence tool")
+        entry["updatedAt"] = int(time.time() * 1000)
+        self.presence[client_id] = entry
+        return list(self.presence.values())
 
 
 def static_routes(config):
@@ -1363,6 +1484,9 @@ async def run(
                 if item is None:
                     await ws.close(1013, "Resync required")
                     return
+                if isinstance(item, tuple) and item[0] == "upgrade":
+                    await ws.close(1008, "Upgrade required: " + ",".join(item[1]))
+                    return
                 if item:
                     # Binary joins transfer the checkpoint on the authenticated
                     # channel without base64, a second URL or a race with edits.
@@ -1409,34 +1533,52 @@ async def run(
             task = asyncio.create_task(sender())
             window = time.monotonic()
             requests = 0
+            client_id = secrets.token_hex(8)
+            raw_caps = first.get("capabilities")
             with request_trace(first, name, "join", doc) as finish:
                 async with doc.lock:
                     if not doc.proc or doc.proc.returncode is not None:
                         await doc.start()
+                    joined_payload = await doc.request(
+                        None,
+                        rights,
+                        {
+                            "action": "join",
+                            "resume": first.get("resume"),
+                            "verified": first.get("verified") is True,
+                            "binary": ws.subprotocol == "besprited.v1",
+                            "headless": ws.subprotocol == "besprited.v1"
+                            and first.get("headless") is True,
+                            "capabilities": raw_caps,
+                        },
+                    )
+                    doc.client_caps[queue] = (
+                        set(raw_caps) if isinstance(raw_caps, list) else None
+                    )
+                    doc.client_ids[queue] = client_id
+                    peers = doc.update_presence(client_id, user, {})
                     queue.put_nowait(
                         finish(
                             dict(
                                 type="joined",
                                 rights=rights,
+                                clientId=client_id,
+                                peers=peers,
                                 watchExports=first.get("watchExports") is True,
-                                **await doc.request(
-                                    None,
-                                    rights,
-                                    {
-                                        "action": "join",
-                                        "resume": first.get("resume"),
-                                        "verified": first.get("verified") is True,
-                                        "binary": ws.subprotocol == "besprited.v1",
-                                        "headless": ws.subprotocol == "besprited.v1"
-                                        and first.get("headless") is True,
-                                    },
-                                ),
+                                **joined_payload,
                             )
                         )
                     )
                     doc.clients.add(queue)
                     if first.get("watchExports") is True:
                         doc.export_watchers.add(queue)
+                    if first.get("watchPresence") is True or (
+                        isinstance(raw_caps, list) and "presence-v1" in raw_caps
+                    ):
+                        doc.presence_watchers.add(queue)
+                    doc.broadcast_ephemeral(
+                        {"type": "presence", "peers": peers}, exclude=queue
+                    )
             async for raw in ws:
                 if time.monotonic() - window >= 1:
                     window = time.monotonic()
@@ -1478,7 +1620,26 @@ async def run(
                                 5,
                             )
                             continue
-                    if r.get("action") in ("save", "render", "inspect"):
+                    if r.get("action") == "presence":
+                        if not await authorized():
+                            return
+                        try:
+                            if r.get("generation") != doc.generation:
+                                raise ValueError("Wrong generation")
+                            doc.presence_watchers.add(queue)
+                            peers = doc.update_presence(client_id, user, r)
+                            doc.broadcast_ephemeral(
+                                {"type": "presence", "peers": peers}, exclude=queue
+                            )
+                            result = {"ok": True, "peers": peers}
+                        except (ValueError, KeyError, TypeError) as error:
+                            result = {"error": str(error)}
+                        await asyncio.wait_for(
+                            queue.put(finish(dict(type="reply", id=r["id"], **result))),
+                            5,
+                        )
+                        continue
+                    if r.get("action") in ("save", "render", "inspect", "export"):
                         try:
                             result = await doc.query(user, rights, r, authorized)
                         except (ValueError, KeyError, TypeError) as error:
@@ -1526,6 +1687,14 @@ async def run(
         finally:
             if doc:
                 doc.clients.discard(queue)
+                doc.presence_watchers.discard(queue)
+                doc.client_caps.pop(queue, None)
+                cid = doc.client_ids.pop(queue, None)
+                if cid is not None and cid in doc.presence:
+                    del doc.presence[cid]
+                    doc.broadcast_ephemeral(
+                        {"type": "presence", "peers": list(doc.presence.values())}
+                    )
                 doc.export_watchers.discard(queue)
             if task:
                 task.cancel()

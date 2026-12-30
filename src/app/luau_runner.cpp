@@ -11,8 +11,10 @@
 #include "doc/frame_tag.h"
 #include "doc/image.h"
 #include "doc/layer.h"
+#include "doc/layer_tilemap.h"
 #include "doc/palette.h"
 #include "doc/sprite.h"
+#include "doc/tileset.h"
 
 #include "lua.h"
 #include "luacode.h"
@@ -596,6 +598,10 @@ for _, l in ipairs(originals) do
   layer.isEditable = l.editable
   layer.opacity = l.opacity
   layer.blendMode = l.blendMode
+  layer.isTilemap = l.isTilemap == true
+  if l.isTilemap then
+    layer.tilesetIndex = l.tilesetIndex
+  end
 end
 active.layers = {}
 for i, l in ipairs(originals) do
@@ -654,6 +660,30 @@ for _, a in ipairs(input.cels) do
   end
   local c = active:newCel(active.all[a.layer + 1], a.frame + 1, im, Point(a.x, a.y))
   c.opacity = a.opacity
+  if a.tilemap then
+    local tw, th, tbuf = a.tilemap.width, a.tilemap.height, a.tilemap.tiles
+    local origTiles = table.create(tw * th)
+    local curTiles = table.create(tw * th)
+    for i = 1, tw * th do
+      local tv = buffer.readu32(tbuf, (i - 1) * 4)
+      origTiles[i] = tv
+      curTiles[i] = tv
+    end
+    c.tileWidth = tw
+    c.tileHeight = th
+    c._origTiles = origTiles
+    c._curTiles = curTiles
+    function c:getTile(tx, ty)
+      local ix = int(tx, 0, self.tileWidth - 1)
+      local iy = int(ty, 0, self.tileHeight - 1)
+      return self._curTiles[iy * self.tileWidth + ix + 1]
+    end
+    function c:setTile(tx, ty, tileVal)
+      local ix = int(tx, 0, self.tileWidth - 1)
+      local iy = int(ty, 0, self.tileHeight - 1)
+      self._curTiles[iy * self.tileWidth + ix + 1] = int(tileVal, 0, 0xffffffff)
+    end
+  end
   old[c] = a
 end
 
@@ -831,6 +861,17 @@ for i, sl in ipairs(active.slices) do
 end
 
 for _, c in ipairs(active.cels) do
+  if c._curTiles and c._origTiles then
+    local tw, th = c.tileWidth, c.tileHeight
+    for ty = 0, th - 1 do
+      for tx = 0, tw - 1 do
+        local idx = ty * tw + tx + 1
+        if c._curTiles[idx] ~= c._origTiles[idx] then
+          emit("Z", int(c.layer.index, 0, #active.all - 1), int(c.frameNumber, 1, #active.frames) - 1, tx, ty, int(c._curTiles[idx], 0, 0xffffffff))
+        end
+      end
+    end
+  else
   local im, a = c.image, old[c]
   local x = int(c.position.x, -32768, 32767)
   local y = int(c.position.y, -32768, 32767)
@@ -858,6 +899,7 @@ for _, c in ipairs(active.cels) do
       last, n = v, n + 1
     end
     emit(n, last)
+  end
   end
 end
 
@@ -960,6 +1002,13 @@ void pushInputTable(lua_State* L, const doc::Sprite* sprite, const LuauRequest& 
     const char* kind = l->isFolder() ? "group" : "image";
     lua_pushstring(L, kind);
     lua_setfield(L, -2, "kind");
+    lua_pushboolean(L, l->isTilemap() ? 1 : 0);
+    lua_setfield(L, -2, "isTilemap");
+    if (l->isTilemap())
+    {
+      lua_pushinteger(L, int(static_cast<const doc::LayerTilemap*>(l)->tilesetIndex()));
+      lua_setfield(L, -2, "tilesetIndex");
+    }
     lua_pushboolean(L, l->isVisible() ? 1 : 0);
     lua_setfield(L, -2, "visible");
     lua_pushboolean(L, l->isEditable() ? 1 : 0);
@@ -1097,6 +1146,24 @@ void pushInputTable(lua_State* L, const doc::Sprite* sprite, const LuauRequest& 
           }
       }
       lua_setfield(L, -2, "pixels");
+      if (cel->data() && cel->data()->hasTilemapData())
+      {
+        const auto& td = *cel->data()->tilemapData();
+        lua_newtable(L);
+        lua_pushinteger(L, td.width);
+        lua_setfield(L, -2, "width");
+        lua_pushinteger(L, td.height);
+        lua_setfield(L, -2, "height");
+        const size_t tBytes = size_t(td.width) * size_t(td.height) * 4u;
+        auto* tDst = static_cast<uint8_t*>(lua_newbuffer(L, tBytes));
+        for (size_t ti = 0; ti < size_t(td.width) * size_t(td.height); ++ti)
+        {
+          const uint32_t tv = ti < td.tiles.size() ? td.tiles[ti] : 0u;
+          std::memcpy(tDst + ti * 4u, &tv, 4u);
+        }
+        lua_setfield(L, -2, "tiles");
+        lua_setfield(L, -2, "tilemap");
+      }
       lua_rawseti(L, -2, celOutIdx++);
     }
   }

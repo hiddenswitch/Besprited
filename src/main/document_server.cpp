@@ -6,12 +6,17 @@
 #include "app/document_engine.h"
 #include "app/luau_runner.h"
 #include "app/file/file.h"
+#include "base/base64.h"
 #include <JSON.hpp>
 #include "doc/frame_tag.h"
 #include "doc/layer.h"
+#include "doc/layer_tilemap.h"
 #include "doc/site.h"
 #include "doc/sprite.h"
+#include "doc/tileset.h"
 #include "render/render.h"
+#include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <algorithm>
 #include "doc/image.h"
@@ -186,6 +191,122 @@ int app_main(int argc, char** argv)
       {
         std::istringstream command(line);
         out << engine.structure(command);
+      }
+      else if (op == "export")
+      {
+        std::string fmt;
+        int layerIdx = -1;
+        if (!(in >> fmt))
+          throw std::runtime_error("Expected export format");
+        in >> layerIdx;
+
+        std::string ext, mime;
+        if (fmt == "psd")
+        {
+          ext = ".psd";
+          mime = "image/vnd.adobe.photoshop";
+        }
+        else if (fmt == "svg")
+        {
+          ext = ".svg";
+          mime = "image/svg+xml";
+        }
+        else if (fmt == "css")
+        {
+          ext = ".css";
+          mime = "text/css";
+        }
+        else if (fmt == "aseprite")
+        {
+          ext = ".aseprite";
+          mime = "application/octet-stream";
+        }
+        else if (fmt == "tileset-png")
+        {
+          ext = ".png";
+          mime = "image/png";
+        }
+        else
+          throw std::runtime_error("Unsupported export format: " + fmt);
+
+        const std::string tempPath = std::string(argv[2]) + ".export" + ext;
+        int tileW = 0, tileH = 0, tileCount = 0;
+        if (fmt == "tileset-png")
+        {
+          doc::Tileset* ts = nullptr;
+          if (layerIdx >= 0)
+          {
+            auto* l = dynamic_cast<doc::LayerTilemap*>(sprite->indexToLayer(doc::LayerIndex(layerIdx)));
+            if (!l)
+              throw std::runtime_error("Target layer is not a tilemap");
+            ts = l->tileset();
+          }
+          else if (!sprite->tilesets().empty())
+          {
+            ts = sprite->tilesets().front().get();
+          }
+          if (!ts)
+            throw std::runtime_error("No tileset available to export");
+          auto sheet = ts->exportSheet();
+          if (!sheet)
+            throw std::runtime_error("Tileset is empty");
+          tileW = ts->tileWidth;
+          tileH = ts->tileHeight;
+          tileCount = int(ts->tiles.size());
+          WorkerContext expCtx;
+          std::unique_ptr<app::Document> tmpDoc(static_cast<app::Document*>(
+              expCtx.documents().add(sheet->width(), sheet->height(), static_cast<doc::ColorMode>(sprite->pixelFormat()))));
+          if (sprite->pixelFormat() == doc::IMAGE_INDEXED)
+            tmpDoc->sprite()->setPalette(*sprite->palette(0), true);
+          doc::copy_image(tmpDoc->sprite()->layer(0)->cel(0)->image(), sheet.get());
+          tmpDoc->setFilename(tempPath);
+          const int rc = app::save_document(&expCtx, tmpDoc.get());
+          tmpDoc->close();
+          if (rc != 0)
+          {
+            std::remove(tempPath.c_str());
+            throw std::runtime_error("Failed to export tileset PNG");
+          }
+        }
+        else
+        {
+          const std::string prevName = doc->filename();
+          doc->setFilename(tempPath);
+          const int rc = app::save_document(&ctx, doc.get());
+          doc->setFilename(prevName);
+          if (rc != 0)
+          {
+            std::remove(tempPath.c_str());
+            throw std::runtime_error("Export failed for format: " + fmt);
+          }
+        }
+
+        std::ifstream ifs(tempPath, std::ios::binary | std::ios::ate);
+        const std::streamsize sz = ifs.tellg();
+        if (sz < 0 || sz > 30 * 1024 * 1024)
+        {
+          ifs.close();
+          std::remove(tempPath.c_str());
+          throw std::runtime_error("Exported file exceeds 30 MiB limit");
+        }
+        ifs.seekg(0, std::ios::beg);
+        base::buffer raw(static_cast<size_t>(sz));
+        if (sz > 0 && !ifs.read(reinterpret_cast<char*>(raw.data()), sz))
+        {
+          ifs.close();
+          std::remove(tempPath.c_str());
+          throw std::runtime_error("Failed to read exported file");
+        }
+        ifs.close();
+        std::remove(tempPath.c_str());
+
+        std::string b64;
+        base::encode_base64(raw, b64);
+        out << R"({"format":")" << fmt << R"(","mimeType":")" << mime << R"(","extension":")" << ext
+            << R"(","byteLength":)" << raw.size() << R"(,"bytesBase64":")" << b64 << "\"";
+        if (fmt == "tileset-png")
+          out << R"(,"tileWidth":)" << tileW << R"(,"tileHeight":)" << tileH << R"(,"tileCount":)" << tileCount;
+        out << "}";
       }
       else if (op == "save")
       {

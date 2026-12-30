@@ -25,12 +25,14 @@ _ACTIONS = frozenset(
         "inspect",
         "render",
         "save",
+        "export",
+        "presence",
         "history",
         "acquire",
     ]
 )
 _RPCS = frozenset(
-    ["S1", "luau", "lua-state", "layers", "inspect", "render-rgba", "save", "paint", "ping"]
+    ["S1", "luau", "lua-state", "layers", "inspect", "render-rgba", "save", "export", "paint", "ping"]
 )
 
 

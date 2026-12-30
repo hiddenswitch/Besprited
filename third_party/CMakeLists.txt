@@ -25,7 +25,7 @@ set(OBSERVABLE_TESTS OFF CACHE BOOL "Compile observable tests")
 add_subdirectory(observable)
 include_directories(observable)
 
-if(NOT GEN_ONLY)
+if(NOT GEN_ONLY AND NOT EMSCRIPTEN)
   include(FetchContent)
   set(BESPRITED_LUAU_VERSION 0.751)
   set(LUAU_BUILD_CLI OFF CACHE BOOL "" FORCE)

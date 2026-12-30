@@ -131,8 +131,6 @@ target_link_libraries(besprited ${KEEP_INJECTIONS_BEGIN}
   delta
   ${KEEP_INJECTIONS_END}
   httplib
-  Luau.Compiler
-  Luau.VM
   ${LibArchive_LIBRARY}
   ${TINYXML2_LIBRARY}
   ${JPEG_LIBRARIES}
@@ -142,6 +140,10 @@ target_link_libraries(besprited ${KEEP_INJECTIONS_BEGIN}
   ${ZLIB_LIBRARIES}
   ${FREETYPE_LIBRARIES}
   ${PLATFORM_LIBS})
+
+if(NOT EMSCRIPTEN)
+  target_link_libraries(besprited Luau.Compiler Luau.VM)
+endif()
 
 if(NOT EMSCRIPTEN AND UNIX)
   add_executable(besprited-document-server EXCLUDE_FROM_ALL main/document_server.cpp)
