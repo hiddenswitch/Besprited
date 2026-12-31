@@ -53,6 +53,13 @@ public:
     MiddleButton
   };
 
+  enum class TouchPhase : std::uint8_t
+  {
+    Update = 0,
+    Begin = 1,
+    End = 2,
+  };
+
   using Files = std::vector<std::string>;
 
   Event() = default;
@@ -76,6 +83,7 @@ public:
   [[nodiscard]] PointerType pointerType() const { return m_pointerType; }
   [[nodiscard]] MouseButton button() const { return m_button; }
   [[nodiscard]] double magnification() const { return m_magnification; }
+  [[nodiscard]] TouchPhase touchPhase() const { return m_touchPhase; }
   [[nodiscard]] double pressure() const { return m_pressure; }
 
   void setType(Type type) { m_type = type; }
@@ -92,6 +100,7 @@ public:
   void setPointerType(PointerType pointerType) { m_pointerType = pointerType; }
   void setButton(MouseButton button) { m_button = button; }
   void setMagnification(double magnification) { m_magnification = magnification; }
+  void setTouchPhase(TouchPhase phase) { m_touchPhase = phase; }
   void setPressure(double pressure) { m_pressure = pressure; }
 
 private:
@@ -110,6 +119,7 @@ private:
 
   // For TouchMagnify event
   double m_magnification = 0.0;
+  TouchPhase m_touchPhase = TouchPhase::Update;
 
   // Pressure of stylus used in mouse-like events
   double m_pressure = 0.0;

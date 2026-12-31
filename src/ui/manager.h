@@ -9,6 +9,7 @@
 #pragma once
 
 #include "gfx/region.h"
+#include "she/event.h"
 #include "ui/keys.h"
 #include "ui/message_type.h"
 #include "ui/mouse_buttons.h"
@@ -133,7 +134,9 @@ private:
                               PointerType pointerType, float pressure);
   void handleMouseWheel(const gfx::Point& mousePos, MouseButtons mouseButtons, KeyModifiers modifiers,
                         PointerType pointerType, const gfx::Point& wheelDelta, bool preciseWheel);
-  void handleTouchMagnify(const gfx::Point& mousePos, const KeyModifiers modifiers, const double magnification);
+  void handleTouchMagnify(const gfx::Point& mousePos, const KeyModifiers modifiers, const double magnification,
+                          PointerType pointerType = PointerType::Multitouch,
+                          she::Event::TouchPhase phase = she::Event::TouchPhase::Update);
   void handleWindowZOrder();
 
   static void removeWidgetFromRecipients(Widget* widget, Message* msg);

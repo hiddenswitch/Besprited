@@ -43,7 +43,8 @@ ZoomEntry::ZoomEntry()
 void ZoomEntry::setZoom(const render::Zoom& zoom)
 {
   // Scroll notifications also update the zoom entry during every pan.
-  const auto label = onGetTextFromValue(zoom.linearScale());
+  // Display the actual zoom scale (including live fractional pinch zoom).
+  const auto label = std::format("{:.1f}", zoom.scale() * 100.0);
   if (text() != label)
     setText(label);
 }

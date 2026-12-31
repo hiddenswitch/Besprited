@@ -1053,16 +1053,24 @@ bool Timeline::onProcessMessage(Message* msg)
   case kMouseWheelMessage:
     if (m_document)
     {
-      int dz = static_cast<MouseMessage*>(msg)->wheelDelta().y;
+      auto* mouseMsg = static_cast<MouseMessage*>(msg);
+      int dz = mouseMsg->wheelDelta().y;
       int dx = 0;
       int dy = 0;
 
-      dx += static_cast<MouseMessage*>(msg)->wheelDelta().x;
+      dx += mouseMsg->wheelDelta().x;
 
-      if (msg->ctrlPressed())
-        dx = dz * FRMSIZE;
+      if (mouseMsg->preciseWheel())
+      {
+        dy = dz;
+      }
       else
-        dy = dz * LAYSIZE;
+      {
+        if (msg->ctrlPressed())
+          dx = dz * FRMSIZE;
+        else
+          dy = dz * LAYSIZE;
+      }
 
       if (msg->shiftPressed())
       {

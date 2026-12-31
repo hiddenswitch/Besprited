@@ -1468,6 +1468,14 @@ void Editor::onMouseLeaveMessage()
 
 bool Editor::onMouseDownMessage(MouseMessage* mouseMsg)
 {
+  // If a fractional pinch zoom was interrupted before its End event, snap
+  // cleanly to the nearest integer zoom before beginning a pixel stroke.
+  if (m_zoom.isFractional())
+  {
+    setZoomAndCenterInMouse(render::Zoom::snapToInteger(m_zoom.internalScale()), mouseMsg->position(),
+                            ZoomBehavior::MOUSE);
+  }
+
   m_oldPos = mouseMsg->position();
   updateToolByTipProximity(mouseMsg->pointerType());
 
@@ -1708,11 +1716,9 @@ void Editor::setZoomAndCenterInMouse(const Zoom& zoom, const gfx::Point& mousePo
   HideBrushPreview hide(m_brushPreview);
   View* view = View::getView(this);
   Rect vp = view->viewportBounds();
+  const gfx::Point oldScroll = view->viewScroll();
 
   gfx::Point screenPos;
-  gfx::Point spritePos;
-  gfx::PointT<double> subpixelPos(0.5, 0.5);
-
   switch (zoomBehavior)
   {
   case ZoomBehavior::CENTER:
@@ -1722,32 +1728,52 @@ void Editor::setZoomAndCenterInMouse(const Zoom& zoom, const gfx::Point& mousePo
     screenPos = mousePos;
     break;
   }
-  spritePos = screenToEditor(screenPos);
 
-  if (zoomBehavior == ZoomBehavior::MOUSE && m_zoom.scale() > 1.0)
+  const gfx::Point padding = calcExtraPadding(zoom);
+  gfx::Point scrollPos;
+
+  if (m_zoom.isFractional() || zoom.isFractional())
   {
-    gfx::Point screenPos2 = editorToScreen(spritePos);
-    subpixelPos.x = (0.5 + screenPos.x - screenPos2.x) / m_zoom.scale();
-    subpixelPos.y = (0.5 + screenPos.y - screenPos2.y) / m_zoom.scale();
+    // Exact continuous focal point pinning so fractional pinch-zooming and
+    // snap-to-integer on release keep the pixel under the fingers stationary.
+    const double oldZoomedX = double(screenPos.x - vp.x + oldScroll.x - m_padding.x);
+    const double oldZoomedY = double(screenPos.y - vp.y + oldScroll.y - m_padding.y);
+    const double sprX = oldZoomedX / m_zoom.scale();
+    const double sprY = oldZoomedY / m_zoom.scale();
+    scrollPos.x = static_cast<int>(std::llround(double(padding.x) - double(screenPos.x - vp.x) + sprX * zoom.scale()));
+    scrollPos.y = static_cast<int>(std::llround(double(padding.y) - double(screenPos.y - vp.y) + sprY * zoom.scale()));
+  }
+  else
+  {
+    const gfx::Point spritePos = screenToEditor(screenPos);
+    gfx::PointT<double> subpixelPos(0.5, 0.5);
 
-    if (zoom.scale() > m_zoom.scale())
+    if (zoomBehavior == ZoomBehavior::MOUSE && m_zoom.scale() > 1.0)
     {
-      double t = 1.0 / zoom.scale();
-      if (subpixelPos.x >= 0.5 - t && subpixelPos.x <= 0.5 + t)
-        subpixelPos.x = 0.5;
-      if (subpixelPos.y >= 0.5 - t && subpixelPos.y <= 0.5 + t)
-        subpixelPos.y = 0.5;
+      gfx::Point screenPos2 = editorToScreen(spritePos);
+      subpixelPos.x = (0.5 + screenPos.x - screenPos2.x) / m_zoom.scale();
+      subpixelPos.y = (0.5 + screenPos.y - screenPos2.y) / m_zoom.scale();
+
+      if (zoom.scale() > m_zoom.scale())
+      {
+        double t = 1.0 / zoom.scale();
+        if (subpixelPos.x >= 0.5 - t && subpixelPos.x <= 0.5 + t)
+          subpixelPos.x = 0.5;
+        if (subpixelPos.y >= 0.5 - t && subpixelPos.y <= 0.5 + t)
+          subpixelPos.y = 0.5;
+      }
     }
+
+    scrollPos = gfx::Point(padding.x - (screenPos.x - vp.x) + zoom.apply(spritePos.x + zoom.remove(1) / 2) +
+                               int(zoom.apply(subpixelPos.x)),
+                           padding.y - (screenPos.y - vp.y) + zoom.apply(spritePos.y + zoom.remove(1) / 2) +
+                               int(zoom.apply(subpixelPos.y)));
   }
 
-  gfx::Point padding = calcExtraPadding(zoom);
-  gfx::Point scrollPos(
-      padding.x - (screenPos.x - vp.x) + zoom.apply(spritePos.x + zoom.remove(1) / 2) + int(zoom.apply(subpixelPos.x)),
-      padding.y - (screenPos.y - vp.y) + zoom.apply(spritePos.y + zoom.remove(1) / 2) + int(zoom.apply(subpixelPos.y)));
-
+  const bool zoomChanged = (m_zoom != zoom);
   setZoom(zoom);
 
-  if ((m_zoom != zoom) || (screenPos != view->viewScroll()))
+  if (zoomChanged || scrollPos != oldScroll)
   {
     updateEditor();
     setEditorScroll(scrollPos);

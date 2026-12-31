@@ -9,6 +9,9 @@
 
 #include "gfx/rect.h"
 
+#include <cstdint>
+#include <type_traits>
+
 namespace render
 {
 
@@ -17,19 +20,44 @@ class Zoom
 public:
   Zoom(int num, int den);
 
+  [[nodiscard]] int numerator() const { return m_num; }
+  [[nodiscard]] int denominator() const { return m_den; }
+  [[nodiscard]] bool isFractional() const { return m_num > 1 && m_den > 1; }
   [[nodiscard]] double scale() const { return static_cast<double>(m_num) / static_cast<double>(m_den); }
 
   // This value isn't used in operator==() or operator!=()
   [[nodiscard]] double internalScale() const { return m_internalScale; }
 
-  template <typename T> [[nodiscard]] T apply(T x) const { return x * m_num / m_den; }
+  template <typename T> [[nodiscard]] T apply(T x) const
+  {
+    if constexpr (std::is_integral_v<T>)
+    {
+      const std::int64_t num = static_cast<std::int64_t>(x) * static_cast<std::int64_t>(m_num);
+      const std::int64_t den = static_cast<std::int64_t>(m_den);
+      if (num >= 0)
+        return static_cast<T>(num / den);
+      return static_cast<T>(-((-num + den - 1) / den));
+    }
+    else
+    {
+      return static_cast<T>(x * static_cast<T>(m_num) / static_cast<T>(m_den));
+    }
+  }
 
   template <typename T> [[nodiscard]] T remove(T x) const
   {
-    if (x < 0)
-      return (x * m_den / m_num) - 1;
+    if constexpr (std::is_integral_v<T>)
+    {
+      const std::int64_t num = static_cast<std::int64_t>(x) * static_cast<std::int64_t>(m_den);
+      const std::int64_t den = static_cast<std::int64_t>(m_num);
+      if (num >= 0)
+        return static_cast<T>(num / den);
+      return static_cast<T>(-((-num + den - 1) / den));
+    }
     else
-      return (x * m_den / m_num);
+    {
+      return static_cast<T>(x * static_cast<T>(m_den) / static_cast<T>(m_num));
+    }
   }
 
   [[nodiscard]] gfx::Rect apply(const gfx::Rect& r) const
@@ -53,6 +81,8 @@ public:
   bool operator!=(const Zoom& other) const { return !operator==(other); }
 
   static Zoom fromScale(double scale);
+  static Zoom fromFractionalScale(double scale);
+  static Zoom snapToInteger(double scale);
   static Zoom fromLinearScale(int i);
   static int linearValues();
 

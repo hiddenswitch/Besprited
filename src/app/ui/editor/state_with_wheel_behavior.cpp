@@ -144,26 +144,41 @@ bool StateWithWheelBehavior::onMouseWheel(Editor* editor, MouseMessage* msg)
 
 bool StateWithWheelBehavior::onTouchMagnify(Editor* editor, ui::TouchMessage* msg)
 {
-  render::Zoom zoom = editor->zoom();
+  const render::Zoom zoom = editor->zoom();
 
-  // The internal scale accumulates small pinches while the displayed zoom
-  // snaps to the zoom table. It is clamped so a pinch can't overshoot the
-  // limits.
+  // On gesture release, snap any naturalistic fractional pinch zoom cleanly
+  // to the nearest integer zoom level (100%, 200%, 300%, ... or 1/N below 75%).
+  if (msg->phase() == ui::TouchMessage::Phase::End)
+  {
+    const render::Zoom snapped = render::Zoom::snapToInteger(zoom.internalScale());
+    if (snapped == zoom && !zoom.isFractional())
+    {
+      editor->setZoom(snapped);
+      return true;
+    }
+    editor->setZoomAndCenterInMouse(snapped, msg->position(), Editor::ZoomBehavior::MOUSE);
+    return true;
+  }
+
+  // Naturalistic continuous fractional zoom during the active pinch gesture.
   const double minScale = render::Zoom::fromLinearScale(0).scale();
   const double maxScale = render::Zoom::fromLinearScale(render::Zoom::linearValues() - 1).scale();
-  const double scale =
-      std::clamp(zoom.internalScale() * std::max(0.01, 1.0 + msg->magnification()), minScale, maxScale);
-  const render::Zoom newZoom = render::Zoom::fromScale(scale);
+  const double baseScale = (msg->phase() == ui::TouchMessage::Phase::Begin && !zoom.isFractional())
+                               ? zoom.scale()
+                               : zoom.internalScale();
+  const double factor = std::clamp(1.0 + msg->magnification(), 0.25, 4.0);
+  const double scale = std::clamp(baseScale * factor, minScale, maxScale);
+  const render::Zoom newZoom = render::Zoom::fromFractionalScale(scale);
 
-  // Snapped zoom unchanged (e.g. at a limit): just keep the internal
-  // scale updated, without the reposition and redraw.
+  // If fractional zoom ratio did not change (e.g. clamped at min/max limit),
+  // keep internalScale updated without an unnecessary redraw.
   if (newZoom == zoom)
   {
     editor->setZoom(newZoom);
     return true;
   }
 
-  setZoom(editor, newZoom, msg->position());
+  editor->setZoomAndCenterInMouse(newZoom, msg->position(), Editor::ZoomBehavior::MOUSE);
   return true;
 }
 

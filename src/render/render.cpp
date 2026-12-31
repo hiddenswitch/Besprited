@@ -507,8 +507,47 @@ void composite_image_scale_down(Image* dst, const Image* src, const Palette* pal
   }
 }
 
+template <class DstTraits, class SrcTraits>
+void composite_image_scale_fractional(Image* dst, const Image* src, const Palette* pal, const gfx::Clip& _area,
+                                      const int opacity, const BlendMode blendMode, const Zoom& zoom)
+{
+  ASSERT(dst);
+  ASSERT(src);
+  ASSERT(DstTraits::pixel_format == dst->pixelFormat());
+  ASSERT(SrcTraits::pixel_format == src->pixelFormat());
+
+  gfx::Clip area = _area;
+  if (!area.clip(dst->width(), dst->height(), zoom.apply(src->width()), zoom.apply(src->height())))
+    return;
+  if (area.size.w <= 0 || area.size.h <= 0)
+    return;
+
+  BlenderHelper<DstTraits, SrcTraits> blender(src, pal, blendMode);
+  const int srcW = src->width();
+  const int srcH = src->height();
+
+  std::vector<int> srcXs(static_cast<size_t>(area.size.w));
+  for (int dx = 0; dx < area.size.w; ++dx)
+    srcXs[static_cast<size_t>(dx)] = std::clamp(zoom.remove(area.src.x + dx), 0, srcW - 1);
+
+  LockImageBits<DstTraits> dstBits(dst, area.dstBounds());
+  gfx::Rect dstRowBounds(area.dst.x, area.dst.y, area.size.w, 1);
+
+  for (int dy = 0; dy < area.size.h; ++dy)
+  {
+    const int sy = std::clamp(zoom.remove(area.src.y + dy), 0, srcH - 1);
+    const auto* srcLine = reinterpret_cast<const typename SrcTraits::pixel_t*>(src->getPixelAddress(0, sy));
+    dstRowBounds.y = area.dst.y + dy;
+    auto dst_it = dstBits.begin_area(dstRowBounds);
+    for (int dx = 0; dx < area.size.w; ++dx, ++dst_it)
+      *dst_it = blender(*dst_it, srcLine[srcXs[static_cast<size_t>(dx)]], opacity);
+  }
+}
+
 template <class DstTraits, class SrcTraits> CompositeImageFunc get_image_composition_impl(Zoom zoom)
 {
+  if (zoom.isFractional())
+    return composite_image_scale_fractional<DstTraits, SrcTraits>;
   if (zoom.scale() == 1.0)
     return composite_image_without_scale<DstTraits, SrcTraits>;
   else if (zoom.scale() > 1.0)

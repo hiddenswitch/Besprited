@@ -423,6 +423,12 @@ bool is_key_pressed(KeyScancode scancode)
   ev.setPosition(get_local_mouse_pos(self, event));
   ev.setModifiers(get_modifiers_from_nsevent(event));
   ev.setPointerType(she::PointerType::Multitouch);
+  if (event.phase == NSEventPhaseBegan)
+    ev.setTouchPhase(Event::TouchPhase::Begin);
+  else if (event.phase == NSEventPhaseEnded || event.phase == NSEventPhaseCancelled)
+    ev.setTouchPhase(Event::TouchPhase::End);
+  else
+    ev.setTouchPhase(Event::TouchPhase::Update);
   queue_event(ev);
 }
 

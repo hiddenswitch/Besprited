@@ -461,7 +461,8 @@ void Manager::generateMessagesFromSheEvents()
     {
       _internal_set_mouse_position(sheEvent.position());
 
-      handleTouchMagnify(sheEvent.position(), sheEvent.modifiers(), sheEvent.magnification());
+      handleTouchMagnify(sheEvent.position(), sheEvent.modifiers(), sheEvent.magnification(), sheEvent.pointerType(),
+                         sheEvent.touchPhase());
       break;
     }
     }
@@ -538,16 +539,54 @@ void Manager::handleMouseDoubleClick(const gfx::Point& mousePos, MouseButtons mo
 void Manager::handleMouseWheel(const gfx::Point& mousePos, MouseButtons mouseButtons, KeyModifiers modifiers,
                                PointerType pointerType, const gfx::Point& wheelDelta, bool preciseWheel)
 {
-  enqueueMessage(newMouseMessage(kMouseWheelMessage, (capture_widget ? capture_widget : mouse_widget), mousePos,
-                                 pointerType, mouseButtons, modifiers, wheelDelta, preciseWheel));
+  Widget* widget = capture_widget;
+  if (!widget)
+  {
+    _internal_set_mouse_position(mousePos);
+    mouse_widgets_list.clear();
+    broadcastMouseMessage(mouse_widgets_list);
+    for (auto mouseWidget : mouse_widgets_list)
+    {
+      widget = mouseWidget->pick(mousePos);
+      if (widget)
+        break;
+    }
+    if (widget != mouse_widget)
+    {
+      if (!widget)
+        freeMouse();
+      else
+        setMouse(widget);
+    }
+    if (!widget)
+      widget = mouse_widget;
+  }
+  enqueueMessage(newMouseMessage(kMouseWheelMessage, widget, mousePos, pointerType, mouseButtons, modifiers, wheelDelta,
+                                 preciseWheel));
 }
 
-void Manager::handleTouchMagnify(const gfx::Point& mousePos, const KeyModifiers modifiers, const double magnification)
+void Manager::handleTouchMagnify(const gfx::Point& mousePos, const KeyModifiers modifiers, const double magnification,
+                                 PointerType pointerType, she::Event::TouchPhase phase)
 {
-  Widget* widget = (capture_widget ? capture_widget : mouse_widget);
+  Widget* widget = capture_widget;
+  if (!widget)
+  {
+    mouse_widgets_list.clear();
+    broadcastMouseMessage(mouse_widgets_list);
+    for (auto mouseWidget : mouse_widgets_list)
+    {
+      widget = mouseWidget->pick(mousePos);
+      if (widget)
+        break;
+    }
+    if (widget && widget != mouse_widget)
+      setMouse(widget);
+    if (!widget)
+      widget = mouse_widget;
+  }
   if (widget)
   {
-    Message* msg = new TouchMessage(kTouchMagnifyMessage, modifiers, mousePos, magnification);
+    Message* msg = new TouchMessage(kTouchMagnifyMessage, modifiers, mousePos, magnification, pointerType, phase);
 
     msg->addRecipient(widget);
 

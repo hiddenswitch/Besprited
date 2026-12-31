@@ -13,6 +13,10 @@
 #include "base/debug.h"
 #include "render/zoom.h"
 
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+
 namespace render
 {
 
@@ -35,25 +39,33 @@ Zoom::Zoom(int num, int den)
 
 void Zoom::in()
 {
-  int i = linearScale();
-  if (i < scales_size - 1)
+  const double cur = scale();
+  for (int i = 0; i < scales_size; ++i)
   {
-    ++i;
-    m_num = scales[i][0];
-    m_den = scales[i][1];
-    m_internalScale = scale();
+    const double s = static_cast<double>(scales[i][0]) / static_cast<double>(scales[i][1]);
+    if (s > cur + 1e-6)
+    {
+      m_num = scales[i][0];
+      m_den = scales[i][1];
+      m_internalScale = scale();
+      return;
+    }
   }
 }
 
 void Zoom::out()
 {
-  int i = linearScale();
-  if (i > 0)
+  const double cur = scale();
+  for (int i = scales_size - 1; i >= 0; --i)
   {
-    --i;
-    m_num = scales[i][0];
-    m_den = scales[i][1];
-    m_internalScale = scale();
+    const double s = static_cast<double>(scales[i][0]) / static_cast<double>(scales[i][1]);
+    if (s < cur - 1e-6)
+    {
+      m_num = scales[i][0];
+      m_den = scales[i][1];
+      m_internalScale = scale();
+      return;
+    }
   }
 }
 
@@ -76,6 +88,56 @@ Zoom Zoom::fromScale(double scale)
   Zoom zoom = fromLinearScale(findClosestLinearScale(scale));
   zoom.m_internalScale = scale;
   return zoom;
+}
+
+// static
+Zoom Zoom::fromFractionalScale(double scale)
+{
+  const double minScale = fromLinearScale(0).scale();
+  const double maxScale = fromLinearScale(scales_size - 1).scale();
+  const double clamped = std::clamp(scale, minScale, maxScale);
+
+  // If very close to an exact integer zoom >= 1x, use the clean integer ratio.
+  if (clamped >= 1.0)
+  {
+    const double nearest = std::round(clamped);
+    if (std::abs(clamped - nearest) < 1e-4)
+    {
+      Zoom z(static_cast<int>(nearest), 1);
+      z.m_internalScale = clamped;
+      return z;
+    }
+  }
+
+  constexpr int kFracDen = 256;
+  int num = std::max(1, static_cast<int>(std::llround(clamped * kFracDen)));
+  int den = kFracDen;
+  const int g = std::gcd(num, den);
+  num /= g;
+  den /= g;
+  Zoom z(num, den);
+  z.m_internalScale = clamped;
+  return z;
+}
+
+// static
+Zoom Zoom::snapToInteger(double scale)
+{
+  const double minScale = fromLinearScale(0).scale();
+  const double maxScale = fromLinearScale(scales_size - 1).scale();
+  const double clamped = std::clamp(scale, minScale, maxScale);
+
+  // Above 75% (midpoint between 50% and 100%), snap to nearest integer zoom
+  // (100%, 200%, 300%, 400%, ... up to 6400%).
+  if (clamped >= 0.75)
+  {
+    const int n = std::clamp(static_cast<int>(std::llround(clamped)), 1, 64);
+    return Zoom(n, 1);
+  }
+
+  // Below 75%, snap to the nearest exact reciprocal integer divisor (50%, 33.3%, 25%, ...).
+  const int d = std::clamp(static_cast<int>(std::llround(1.0 / clamped)), 2, 64);
+  return Zoom(1, d);
 }
 
 // static

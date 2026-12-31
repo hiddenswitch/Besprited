@@ -30,6 +30,7 @@
 #include "she/common/env_languages.h"
 #include "she/common/system.h"
 #include "she/logger.h"
+#include "she/pointer_gesture_engine.h"
 
 #include <SDL3/SDL.h>
 
@@ -357,14 +358,77 @@ EM_JS(void, sync_canvas_backing_size, (int* outW, int* outH), {
 });
 // clang-format on
 
-// Sends fingers and styluses to C++ (onTouchPointer) and leaves the mouse to SDL, and makes the
-// hidden text box an on-screen keyboard types into (onTypedText, onTypedKey).
+// Sends fingers, styluses, touchpad pans/pinches, and mouse wheel events through
+// the expressive C++ PointerGestureEngine, leaving plain mouse strokes to SDL,
+// and manages the hidden text box an on-screen keyboard types into.
 EM_JS(void, setup_touch_and_typing, (), {
   const canvas = Module.canvas;
   canvas.style.touchAction = 'none'; // the page must not scroll or zoom under the fingers
 
   const mouse = Module.cwrap('onPointerEvent', null, [ 'number', 'number' ]);
-  const touch = Module.cwrap('onTouchPointer', null, Array(7).fill('number'));
+  const touch = Module.cwrap('onTouchPointer', null, Array(10).fill('number'));
+  const webWheel = Module.cwrap('onWebWheel', 'number', Array(15).fill('number'));
+  const touchPinch = Module.cwrap('onTouchPinch', null, Array(5).fill('number'));
+  const flushPinch = Module.cwrap('flushTimedOutPinch', 'number', ['number']);
+  const getStateJson = Module.cwrap('getPointerEngineState', 'string', []);
+
+  Module.getPointerEngineState = () =>
+  {
+    try
+    {
+      return JSON.parse(getStateJson());
+    }
+    catch
+    {
+      return null;
+    }
+  };
+
+  // Track real physical Control key state so browser-synthesized ctrlKey wheel
+  // events from laptop trackpad pinches are cleanly distinguished from explicit
+  // Ctrl+MouseWheel shortcuts.
+  let physicalCtrlDown = false;
+  window.addEventListener(
+      'keydown', e => {
+        if (e.key === 'Control' || e.code === 'ControlLeft' || e.code === 'ControlRight')
+          physicalCtrlDown = true;
+      },
+      {capture : true, passive : true});
+  window.addEventListener(
+      'keyup', e => {
+        if (e.key === 'Control' || e.code === 'ControlLeft' || e.code === 'ControlRight')
+          physicalCtrlDown = false;
+      },
+      {capture : true, passive : true});
+  window.addEventListener('blur', () => { physicalCtrlDown = false; }, {capture : false, passive : true});
+
+  let pinchEndTimer = 0;
+  const schedulePinchEndFlush = () =>
+  {
+    clearTimeout(pinchEndTimer);
+    pinchEndTimer = setTimeout(() => {
+      pinchEndTimer = 0;
+      if (flushPinch(performance.now()))
+        Module._pumpDirectInput();
+    }, 170);
+  };
+  const cancelPinchEndFlush = () =>
+  {
+    if (pinchEndTimer)
+    {
+      clearTimeout(pinchEndTimer);
+      pinchEndTimer = 0;
+    }
+  };
+
+  const toBacking = (clientX, clientY) =>
+  {
+    const r = canvas.getBoundingClientRect();
+    const sx = (canvas.width || 1) / (r.width || 1);
+    const sy = (canvas.height || 1) / (r.height || 1);
+    return {x : (clientX - r.left) * sx, y : (clientY - r.top) * sy};
+  };
+
   const types = {pointerdown : 0, pointermove : 1, pointerup : 2, pointercancel : 3};
   const listener = event =>
   {
@@ -374,6 +438,12 @@ EM_JS(void, setup_touch_and_typing, (), {
     const moves = event.type == 'pointermove' && !pan ? event.getCoalescedEvents?.() : null;
     if (event.pointerType == 'mouse')
     {
+      if (event.type == 'pointerdown' && pinchEndTimer)
+      {
+        cancelPinchEndFlush();
+        if (flushPinch(1e15))
+          Module._pumpDirectInput();
+      }
       mouse(0, 0);
       // SDL3 handles the final pointermove on #canvas. Replay earlier coalesced
       // hardware samples into SDL3's pointer handler so freehand strokes keep every point.
@@ -398,18 +468,104 @@ EM_JS(void, setup_touch_and_typing, (), {
     }
     event.preventDefault();
     event.stopImmediatePropagation();
+    cancelPinchEndFlush();
+    if (event.type == 'pointerdown' && canvas.setPointerCapture)
+    {
+      try
+      {
+        canvas.setPointerCapture(event.pointerId);
+      }
+      catch
+      {
+      }
+    }
+    else if ((event.type == 'pointerup' || event.type == 'pointercancel') && canvas.releasePointerCapture)
+    {
+      try
+      {
+        if (canvas.hasPointerCapture?.(event.pointerId))
+          canvas.releasePointerCapture(event.pointerId);
+      }
+      catch
+      {
+      }
+    }
     const r = canvas.getBoundingClientRect();
     const sx = (canvas.width || 1) / (r.width || 1);
     const sy = (canvas.height || 1) / (r.height || 1);
+    const isEraser = event.pointerType == 'pen' && (event.button === 5 || (event.buttons & 32) !== 0);
+    const kind = isEraser ? 4 : (event.pointerType == 'pen' ? 3 : 2);
     for (const sample of (moves?.length ? moves : [event]))
-      touch(types[event.type], event.pointerId, event.pointerType == 'pen' ? 1 : 0, (sample.clientX - r.left) * sx,
-            (sample.clientY - r.top) * sy, sample.pressure, sample.timeStamp);
+    {
+      touch(types[event.type], event.pointerId, kind, (sample.clientX - r.left) * sx, (sample.clientY - r.top) * sy,
+            sample.pressure || 0, sample.timeStamp, sample.width || 0, sample.height || 0, event.isPrimary ? 1 : 0);
+    }
     // Touch and pen stop here, before the window's input pump. Wake the
     // worker once after queuing every coalesced point of this event.
     Module._pumpDirectInput();
   };
   for (const type in types)
     canvas.addEventListener(type, listener, {capture : true});
+
+  // Intercept wheel events in capture phase before SDL3 so touchpad two-finger
+  // panning, trackpad pinch-to-zoom (ctrlKey without physical Ctrl), and discrete
+  // mouse wheel scrolling are classified accurately across all browsers and DPRs.
+  canvas.addEventListener(
+      'wheel', event => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const pt = toBacking(event.clientX, event.clientY);
+        const hasWheelDelta = typeof event.wheelDeltaY === 'number' && !Number.isNaN(event.wheelDeltaY);
+        const dpr = window.devicePixelRatio || 1;
+        const kind = webWheel(pt.x, pt.y, event.deltaX || 0, event.deltaY || 0, event.deltaMode || 0,
+                              hasWheelDelta ? (event.wheelDeltaX || 0) : 0,
+                              hasWheelDelta ? (event.wheelDeltaY || 0) : 0, hasWheelDelta ? 1 : 0,
+                              event.ctrlKey ? 1 : 0, event.shiftKey ? 1 : 0, event.altKey ? 1 : 0,
+                              event.metaKey ? 1 : 0, physicalCtrlDown ? 1 : 0, dpr, event.timeStamp);
+        if (kind === 2)
+          schedulePinchEndFlush();
+        else
+          cancelPinchEndFlush();
+        Module._pumpDirectInput();
+      },
+      {capture : true, passive : false});
+
+  // Safari macOS / iPadOS native GestureEvent pinch-to-zoom with explicit End
+  // lifecycle so fractional zoom snaps crisply to integer zoom on release.
+  let lastSafariScale = 1.0;
+  canvas.addEventListener(
+      'gesturestart', event => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        cancelPinchEndFlush();
+        lastSafariScale = event.scale > 0 ? event.scale : 1.0;
+        const pt = toBacking(event.clientX || 0, event.clientY || 0);
+        touchPinch(1, pt.x, pt.y, 0.0, event.timeStamp || performance.now());
+        Module._pumpDirectInput();
+      },
+      {capture : true, passive : false});
+  canvas.addEventListener(
+      'gesturechange', event => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const scale = event.scale > 0 ? event.scale : lastSafariScale;
+        const mag = scale / Math.max(0.01, lastSafariScale) - 1.0;
+        lastSafariScale = scale;
+        const pt = toBacking(event.clientX || 0, event.clientY || 0);
+        touchPinch(0, pt.x, pt.y, mag, event.timeStamp || performance.now());
+        Module._pumpDirectInput();
+      },
+      {capture : true, passive : false});
+  canvas.addEventListener(
+      'gestureend', event => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const pt = toBacking(event.clientX || 0, event.clientY || 0);
+        touchPinch(2, pt.x, pt.y, 0.0, event.timeStamp || performance.now());
+        lastSafariScale = 1.0;
+        Module._pumpDirectInput();
+      },
+      {capture : true, passive : false});
 
   const typing = document.createElement('input');
   typing.id = 'typing';
@@ -553,51 +709,86 @@ static void patchEventListeners()
 static std::deque<she::Event> keybuffer;
 static bool display_has_mouse = false;
 
+namespace
+{
+std::mutex g_pointerEngineMutex;
+
+she::PointerGestureEngine& pointerGestureEngine()
+{
+  static she::PointerGestureEngine engine(
+      [](const she::Event& ev)
+      {
+        if (ev.type() == she::Event::MouseLeave)
+          display_has_mouse = false;
+        else if (ev.type() == she::Event::MouseEnter)
+          display_has_mouse = true;
+        if (auto* q = she::EventQueue::instance())
+          q->queueEvent(ev);
+      });
+  return engine;
+}
+} // namespace
+
 #ifdef __EMSCRIPTEN__
 namespace
 {
-enum
+const char* pointerKindName(she::InputPointerKind k)
 {
-  kPointerDown,
-  kPointerMove,
-  kPointerUp,
-  kPointerCancel
-};
-constexpr double kTapMs = 300;
-constexpr double kTapPx = 12;
-constexpr double kFingerDragPx = 3;
-constexpr double kFingerHoldMs = 75;
-constexpr double kHeldDragPx = 1;
-constexpr double kDoubleTapMs = 300;
-
-struct Finger
-{
-  double x, y;
-};
-std::map<int, Finger> fingers;
-bool stylusSeen = false;
-bool penDown = false;
-
-struct Gesture
-{
-  double t0, x0, y0, lx, ly;
-  int max = 1;
-  bool moved = false, drawing = false, drew = false, done = false;
-  bool steady = true;
-  std::vector<Finger> initialMoves;
-  enum
+  switch (k)
   {
-    Undecided,
-    Zoom,
-    Scroll
-  } mode = Undecided;
-  double cx, cy, d0;
-  double dRef;
-  double px, py;
-  double sx = 0, sy = 0;
-};
-std::optional<Gesture> g;
-double lastTap = -1e9, lastTapX, lastTapY;
+  case she::InputPointerKind::Mouse:
+    return "mouse";
+  case she::InputPointerKind::Touch:
+    return "touch";
+  case she::InputPointerKind::Pen:
+    return "pen";
+  case she::InputPointerKind::Eraser:
+    return "eraser";
+  case she::InputPointerKind::Touchpad:
+    return "touchpad";
+  default:
+    return "unknown";
+  }
+}
+
+const char* gestureKindName(she::GestureKind g)
+{
+  switch (g)
+  {
+  case she::GestureKind::SingleTouchPending:
+    return "single-touch-pending";
+  case she::GestureKind::TouchDrawing:
+    return "touch-drawing";
+  case she::GestureKind::TwoFingerPan:
+    return "two-finger-pan";
+  case she::GestureKind::TwoFingerPinchPan:
+    return "two-finger-pinch-pan";
+  case she::GestureKind::TrackpadPan:
+    return "trackpad-pan";
+  case she::GestureKind::TrackpadPinch:
+    return "trackpad-pinch";
+  case she::GestureKind::PenStroke:
+    return "pen-stroke";
+  case she::GestureKind::MouseWheel:
+    return "mouse-wheel";
+  default:
+    return "idle";
+  }
+}
+
+const char* wheelClassName(she::WheelClassification c)
+{
+  switch (c)
+  {
+  case she::WheelClassification::TouchpadPan:
+    return "touchpad-pan";
+  case she::WheelClassification::TrackpadPinch:
+    return "trackpad-pinch";
+  default:
+    return "discrete-mouse-wheel";
+  }
+}
+
 unsigned pointerEvents = 0;
 
 int displayScale()
@@ -609,27 +800,6 @@ double backingPerCss()
 {
   const double dpr = emscripten_get_device_pixel_ratio();
   return dpr > 0.0 ? dpr : 1.0;
-}
-
-void post(she::Event::Type type, double x, double y, she::PointerType pointer = she::PointerType::Mouse,
-          float pressure = 0, she::Event::MouseButton button = she::Event::NoneButton)
-{
-  if (type == she::Event::MouseLeave)
-    display_has_mouse = false;
-  else if (!display_has_mouse)
-  {
-    display_has_mouse = true;
-    post(she::Event::MouseEnter, x, y, pointer);
-  }
-  she::Event ev;
-  ev.setType(type);
-  const double s = double(std::max(1, displayScale()));
-  ev.setPosition(gfx::Point(int(std::floor(x / s)), int(std::floor(y / s))));
-  ev.setModifiers(she::kKeyNoneModifier);
-  ev.setPointerType(pointer);
-  ev.setPressure(pressure);
-  ev.setButton(button);
-  she::EventQueue::instance()->queueEvent(ev);
 }
 
 void key(she::Event::Type type, she::KeyScancode scancode, she::KeyModifiers modifiers, int unicodeChar = 0)
@@ -653,241 +823,18 @@ void leaveSoon()
   emscripten_async_call(
       [](void* events)
       {
-        if (uintptr_t(events) == pointerEvents && fingers.empty() && !penDown)
-          post(she::Event::MouseLeave, 0, 0);
-      },
-      (void*)uintptr_t(pointerEvents), 300);
-}
-
-void click(double x, double y)
-{
-  double now = emscripten_get_now();
-  const double tapDist = 2 * kTapPx * backingPerCss();
-  const bool twice = now - lastTap < kDoubleTapMs && std::hypot(x - lastTapX, y - lastTapY) < tapDist;
-  // As with SDL mouse input, double-click replaces the second down.
-  // The UI treats it as a press and needs a matching release.
-  post(she::Event::MouseMove, x, y);
-  post(twice ? she::Event::MouseDoubleClick : she::Event::MouseDown, x, y, she::PointerType::Mouse, 1,
-       she::Event::LeftButton);
-  post(she::Event::MouseUp, x, y, she::PointerType::Mouse, 0, she::Event::LeftButton);
-  if (twice)
-    lastTap = -1e9;
-  else
-  {
-    lastTap = now;
-    lastTapX = x;
-    lastTapY = y;
-  }
-}
-
-void startDrawing()
-{
-  lastTap = -1e9;
-  g->drawing = g->drew = true;
-  post(she::Event::MouseMove, g->x0, g->y0);
-  post(she::Event::MouseDown, g->x0, g->y0, she::PointerType::Mouse, 1, she::Event::LeftButton);
-  for (const auto& point : g->initialMoves)
-    post(she::Event::MouseMove, point.x, point.y, she::PointerType::Mouse, 1);
-  g->initialMoves.clear();
-}
-
-void stopDrawing()
-{
-  if (!g->drawing)
-    return;
-  g->drawing = false;
-  post(she::Event::MouseUp, g->lx, g->ly, she::PointerType::Mouse, 0, she::Event::LeftButton);
-}
-
-void endGesture(bool lifted, double now)
-{
-  if (!g)
-    return;
-  stopDrawing();
-  if (lifted && !g->moved && !g->drew)
-  {
-    bool quick = now - g->t0 < kTapMs;
-    if (g->max == 1 && (quick || !stylusSeen))
-      click(g->x0, g->y0);
-    else if (quick && g->max == 2)
-      press(she::kKeyZ, she::kKeyCtrlModifier);
-    else if (quick && g->max == 3)
-      press(she::kKeyY, she::kKeyCtrlModifier);
-  }
-  leaveSoon();
-  g.reset();
-}
-
-struct Centre
-{
-  double x, y, d;
-};
-Centre centre()
-{
-  auto a = fingers.begin()->second, b = std::next(fingers.begin())->second;
-  return {(a.x + b.x) / 2, (a.y + b.y) / 2, std::hypot(a.x - b.x, a.y - b.y)};
-}
-
-void onPen(int type, double x, double y, float pressure)
-{
-  stylusSeen = true;
-  if (type == kPointerDown)
-  {
-    endGesture(false, 0);
-    fingers.clear();
-    penDown = true;
-  }
-  if (penDown && type != kPointerUp && type != kPointerCancel)
-  {
-    penPressure = pressure > 0 ? pressure : 1;
-    if (type == kPointerDown)
-    {
-      post(she::Event::MouseMove, x, y, she::PointerType::Pen, penPressure);
-      post(she::Event::MouseDown, x, y, she::PointerType::Pen, penPressure, she::Event::LeftButton);
-    }
-    else
-      post(she::Event::MouseMove, x, y, she::PointerType::Pen, penPressure);
-  }
-  else if (penDown)
-  {
-    penDown = false;
-    post(she::Event::MouseUp, x, y, she::PointerType::Pen, penPressure, she::Event::LeftButton);
-    penPressure = 0;
-    leaveSoon();
-  }
-  else
-  {
-    penPressure = 0;
-    post(she::Event::MouseMove, x, y, she::PointerType::Pen, 0);
-  }
-}
-
-// Use the sample clock. A busy browser can deliver a long press and
-// its first move in the same turn.
-void onFinger(int type, int id, double x, double y, double now)
-{
-  const double dpr = backingPerCss();
-  const double tapPx = kTapPx * dpr;
-
-  if (type == kPointerDown)
-  {
-    if (penDown)
-      return;
-    fingers[id] = {x, y};
-    if (!g)
-    {
-      g.emplace();
-      g->t0 = now;
-      g->x0 = g->lx = x;
-      g->y0 = g->ly = y;
-    }
-    else if (!g->done)
-    {
-      lastTap = -1e9;
-      g->max = std::max<int>(g->max, fingers.size());
-      stopDrawing();
-      if (fingers.size() == 2)
-      {
-        Centre c = centre();
-        g->cx = c.x;
-        g->cy = c.y;
-        g->d0 = g->dRef = c.d;
-      }
-    }
-    return;
-  }
-
-  auto it = fingers.find(id);
-  if (it == fingers.end())
-    return;
-
-  if (type == kPointerMove)
-  {
-    it->second = {x, y};
-    if (!g || g->done)
-      return;
-    if (fingers.size() == 1 && g->max == 1)
-    {
-      g->lx = x;
-      g->ly = y;
-      const double distance = std::hypot(x - g->x0, y - g->y0);
-      if (distance > tapPx)
-        g->moved = true;
-      if (g->drawing)
-        post(she::Event::MouseMove, x, y, she::PointerType::Mouse, 1);
-      else if (!stylusSeen)
-      {
-        if (g->initialMoves.empty() || x != g->initialMoves.back().x || y != g->initialMoves.back().y)
-          g->initialMoves.push_back({x, y});
-        // A deliberate press can begin a fine stroke or pan on the
-        // first CSS pixel. Keep the wider dead zone for tap jitter.
-        const bool held = now - g->t0 >= kFingerHoldMs;
-        if (!held && distance >= kHeldDragPx * dpr)
-          g->steady = false;
-        if (distance >= (held && g->steady ? kHeldDragPx : kFingerDragPx) * dpr)
-          startDrawing();
-      }
-    }
-    else if (fingers.size() >= 2)
-    {
-      Centre c = centre();
-      if (g->mode == Gesture::Undecided)
-      {
-        double slide = std::hypot(c.x - g->cx, c.y - g->cy);
-        double spread = std::abs(c.d - g->d0);
-        if (slide <= tapPx && spread <= tapPx)
-          return;
-        g->moved = true;
-        g->mode = (spread > slide ? Gesture::Zoom : Gesture::Scroll);
-        g->px = g->cx;
-        g->py = g->cy;
-        post(she::Event::MouseMove, c.x, c.y);
-      }
-      if (g->mode == Gesture::Scroll)
-      {
-        g->sx += g->px - c.x;
-        g->sy += g->py - c.y;
-        g->px = c.x;
-        g->py = c.y;
-        int scale = displayScale();
-        gfx::Point delta(int(g->sx / scale), int(g->sy / scale));
-        if (delta.x || delta.y)
+        std::lock_guard<std::mutex> lock(g_pointerEngineMutex);
+        if (uintptr_t(events) == pointerEvents && !pointerGestureEngine().hasActivePointers())
         {
-          g->sx -= delta.x * scale;
-          g->sy -= delta.y * scale;
+          display_has_mouse = false;
           she::Event ev;
-          ev.setType(she::Event::MouseWheel);
-          ev.setPosition(gfx::Point(int(c.x) / scale, int(c.y) / scale));
+          ev.setType(she::Event::MouseLeave);
           ev.setModifiers(she::kKeyNoneModifier);
-          ev.setPointerType(she::PointerType::Multitouch);
-          ev.setWheelDelta(delta);
-          ev.setPreciseWheel(true);
+          ev.setPointerType(she::PointerType::Mouse);
           she::EventQueue::instance()->queueEvent(ev);
         }
-      }
-      else if (std::abs(c.d / g->dRef - 1) > 0.02)
-      {
-        she::Event ev;
-        ev.setType(she::Event::TouchMagnify);
-        ev.setPosition(gfx::Point(int(c.x) / displayScale(), int(c.y) / displayScale()));
-        ev.setModifiers(she::kKeyNoneModifier);
-        ev.setMagnification(c.d / g->dRef - 1);
-        she::EventQueue::instance()->queueEvent(ev);
-        g->dRef = c.d;
-      }
-    }
-    return;
-  }
-
-  fingers.erase(it);
-  if (!g)
-    return;
-  if (type == kPointerCancel)
-    g->moved = true;
-  if (fingers.empty())
-    endGesture(true, now);
-  else if (fingers.size() < 2 && g->max >= 2)
-    g->done = true;
+      },
+      (void*)uintptr_t(pointerEvents), 300);
 }
 
 she::KeyScancode scancodeFromKeyCode(int keyCode)
@@ -927,14 +874,105 @@ she::KeyScancode scancodeFromKeyCode(int keyCode)
 
 extern "C"
 {
-  void onTouchPointer(int type, int id, int isPen, double x, double y, float pressure, double sampleMs)
+  EMSCRIPTEN_KEEPALIVE void onTouchPointer(int type, int id, int kindInt, double x, double y, float pressure,
+                                           double sampleMs, float width, float height, int isPrimary)
   {
+    std::lock_guard<std::mutex> lock(g_pointerEngineMutex);
     ++pointerEvents;
-    touchPointer.store(!isPen, std::memory_order_relaxed);
-    if (isPen)
-      onPen(type, x, y, pressure);
-    else
-      onFinger(type, id, x, y, std::isfinite(sampleMs) ? sampleMs : emscripten_get_now());
+    const auto kind = static_cast<she::InputPointerKind>(kindInt);
+    const bool isTouch = (kind == she::InputPointerKind::Touch);
+    touchPointer.store(isTouch, std::memory_order_relaxed);
+    if (!isTouch)
+      penPressure = (type == int(she::PointerAction::Up) || type == int(she::PointerAction::Cancel))
+                        ? 0.0f
+                        : (pressure > 0.0f ? pressure : 1.0f);
+
+    auto& engine = pointerGestureEngine();
+    engine.setDisplayScale(displayScale());
+    engine.setDevicePixelRatio(backingPerCss());
+    const double nowMs = std::isfinite(sampleMs) ? sampleMs : emscripten_get_now();
+    engine.onPointer(static_cast<she::PointerAction>(type), id, kind, x, y, pressure, nowMs, width, height,
+                     isPrimary != 0);
+    if (!engine.hasActivePointers() &&
+        (type == int(she::PointerAction::Up) || type == int(she::PointerAction::Cancel)))
+    {
+      leaveSoon();
+    }
+  }
+
+  EMSCRIPTEN_KEEPALIVE int onWebWheel(double x, double y, double deltaX, double deltaY, int deltaMode,
+                                      double wheelDeltaX, double wheelDeltaY, int hasWheelDelta, int ctrlKey,
+                                      int shiftKey, int altKey, int metaKey, int physicalCtrlDown, double dpr,
+                                      double sampleMs)
+  {
+    std::lock_guard<std::mutex> lock(g_pointerEngineMutex);
+    auto& engine = pointerGestureEngine();
+    engine.setDisplayScale(displayScale());
+    engine.setDevicePixelRatio(dpr > 0.0 ? dpr : backingPerCss());
+
+    she::WebWheelInput in;
+    in.x = x;
+    in.y = y;
+    in.deltaX = deltaX;
+    in.deltaY = deltaY;
+    in.deltaMode = deltaMode;
+    in.wheelDeltaX = wheelDeltaX;
+    in.wheelDeltaY = wheelDeltaY;
+    in.hasWheelDelta = (hasWheelDelta != 0);
+    in.ctrlKey = (ctrlKey != 0);
+    in.shiftKey = (shiftKey != 0);
+    in.altKey = (altKey != 0);
+    in.metaKey = (metaKey != 0);
+    in.physicalCtrlDown = (physicalCtrlDown != 0);
+    in.dpr = (dpr > 0.0 ? dpr : backingPerCss());
+    in.timeMs = std::isfinite(sampleMs) ? sampleMs : emscripten_get_now();
+
+    const she::WheelClassification cls = engine.onWebWheel(in);
+    touchPointer.store(cls != she::WheelClassification::DiscreteMouseWheel, std::memory_order_relaxed);
+    return static_cast<int>(cls);
+  }
+
+  EMSCRIPTEN_KEEPALIVE void onTouchPinch(int phaseInt, double x, double y, double magnification, double sampleMs)
+  {
+    std::lock_guard<std::mutex> lock(g_pointerEngineMutex);
+    touchPointer.store(true, std::memory_order_relaxed);
+    auto& engine = pointerGestureEngine();
+    engine.setDisplayScale(displayScale());
+    engine.setDevicePixelRatio(backingPerCss());
+    const double nowMs = std::isfinite(sampleMs) ? sampleMs : emscripten_get_now();
+    engine.onExternalPinch(static_cast<she::Event::TouchPhase>(phaseInt), x, y, magnification, nowMs);
+  }
+
+  EMSCRIPTEN_KEEPALIVE int flushTimedOutPinch(double nowMs)
+  {
+    std::lock_guard<std::mutex> lock(g_pointerEngineMutex);
+    auto& engine = pointerGestureEngine();
+    return engine.flushTimedOutPinch(std::isfinite(nowMs) ? nowMs : emscripten_get_now()) ? 1 : 0;
+  }
+
+  EMSCRIPTEN_KEEPALIVE const char* getPointerEngineState()
+  {
+    static thread_local std::string json;
+    std::lock_guard<std::mutex> lock(g_pointerEngineMutex);
+    const auto s = pointerGestureEngine().snapshot();
+    json = "{\"activePointerCount\":" + std::to_string(s.activePointerCount) +
+           ",\"activeTouchCount\":" + std::to_string(s.activeTouchCount) +
+           ",\"penActive\":" + (s.penActive ? "true" : "false") +
+           ",\"pinchActive\":" + (s.pinchActive ? "true" : "false") +
+           ",\"stylusSeen\":" + (s.stylusSeen ? "true" : "false") +
+           ",\"lastPointerKind\":\"" + pointerKindName(s.lastPointerKind) +
+           "\",\"gestureKind\":\"" + gestureKindName(s.gestureKind) +
+           "\",\"lastWheelClassification\":\"" + wheelClassName(s.lastWheelClassification) +
+           "\",\"cumulativePinchScale\":" + std::to_string(s.cumulativePinchScale) +
+           ",\"activePointerIds\":[";
+    for (size_t i = 0; i < s.activePointerIds.size(); ++i)
+    {
+      if (i > 0)
+        json += ",";
+      json += std::to_string(s.activePointerIds[i]);
+    }
+    json += "]}";
+    return json.c_str();
   }
 
   void onTypedText(const char* text)
@@ -1068,10 +1106,16 @@ public:
   void releaseAllInputsOnFocusLoss()
   {
 #ifdef __EMSCRIPTEN__
-    fingers.clear();
-    penDown = false;
-    g.reset();
+    {
+      std::lock_guard<std::mutex> lock(g_pointerEngineMutex);
+      pointerGestureEngine().reset(emscripten_get_now());
+    }
     bespritedWatchdogRecordBreadcrumb(0x2F0u);
+#else
+    {
+      std::lock_guard<std::mutex> lock(g_pointerEngineMutex);
+      pointerGestureEngine().reset(0.0);
+    }
 #endif
     for (auto& entry : modifiers)
       entry.second.isPressed = false;
@@ -1309,9 +1353,38 @@ public:
         event.setPointerType(pointerType);
         return;
 
+      case SDL_EVENT_FINGER_DOWN:
       case SDL_EVENT_FINGER_MOTION:
-        penPressure = std::max<>(sdlEvent.tfinger.pressure, 0.0001f);
+      case SDL_EVENT_FINGER_UP:
+      case SDL_EVENT_FINGER_CANCELED:
+      {
+#ifndef __EMSCRIPTEN__
+        if (unique_display && SDL_GetTouchDeviceType(sdlEvent.tfinger.touchID) == SDL_TOUCH_DEVICE_DIRECT)
+        {
+          PointerAction action = PointerAction::Move;
+          if (sdlEvent.type == SDL_EVENT_FINGER_DOWN)
+            action = PointerAction::Down;
+          else if (sdlEvent.type == SDL_EVENT_FINGER_UP)
+            action = PointerAction::Up;
+          else if (sdlEvent.type == SDL_EVENT_FINGER_CANCELED)
+            action = PointerAction::Cancel;
+
+          const double bx = double(sdlEvent.tfinger.x) * double(unique_display->width());
+          const double by = double(sdlEvent.tfinger.y) * double(unique_display->height());
+          const double ms = double(sdlEvent.tfinger.timestamp) / 1e6;
+          std::lock_guard<std::mutex> lock(g_pointerEngineMutex);
+          auto& engine = pointerGestureEngine();
+          engine.setDisplayScale(unique_display->scale());
+          engine.setDevicePixelRatio(unique_display->pixelDensity());
+          engine.onPointer(action, static_cast<int>(sdlEvent.tfinger.fingerID), InputPointerKind::Touch, bx, by,
+                           sdlEvent.tfinger.pressure, ms);
+          continue;
+        }
+#endif
+        if (sdlEvent.type == SDL_EVENT_FINGER_MOTION)
+          penPressure = std::max<>(sdlEvent.tfinger.pressure, 0.0001f);
         continue;
+      }
 
       case SDL_EVENT_PEN_AXIS:
         if (sdlEvent.paxis.axis == SDL_PEN_AXIS_PRESSURE)
@@ -1427,21 +1500,33 @@ public:
 #endif
 
 #if SDL_MAJOR_VERSION > 3 || (SDL_MAJOR_VERSION == 3 && SDL_MINOR_VERSION >= 4)
+      case SDL_EVENT_PINCH_BEGIN:
       case SDL_EVENT_PINCH_UPDATE:
+      case SDL_EVENT_PINCH_END:
       {
         event.setType(Event::TouchMagnify);
         event.setModifiers(getSheModifiers());
-        event.setMagnification(sdlEvent.pinch.scale - 1.0f);
         event.setPointerType(PointerType::Multitouch);
+        if (sdlEvent.type == SDL_EVENT_PINCH_BEGIN)
+        {
+          event.setTouchPhase(Event::TouchPhase::Begin);
+          event.setMagnification(0.0);
+        }
+        else if (sdlEvent.type == SDL_EVENT_PINCH_END)
+        {
+          event.setTouchPhase(Event::TouchPhase::End);
+          event.setMagnification(0.0);
+        }
+        else
+        {
+          event.setTouchPhase(Event::TouchPhase::Update);
+          event.setMagnification(sdlEvent.pinch.scale - 1.0f);
+        }
         float x, y;
         SDL_GetMouseState(&x, &y);
         event.setPosition(toSurfacePoint(x, y));
         return;
       }
-
-      case SDL_EVENT_PINCH_BEGIN:
-      case SDL_EVENT_PINCH_END:
-        continue;
 #endif
 
       case SDL_EVENT_MOUSE_BUTTON_UP:
@@ -2127,6 +2212,10 @@ extern "C" EMSCRIPTEN_KEEPALIVE int presentPendingDisplay()
 
 extern "C" EMSCRIPTEN_KEEPALIVE void notifyBrowserFocusLost()
 {
+  {
+    std::lock_guard<std::mutex> lock(g_pointerEngineMutex);
+    pointerGestureEngine().reset(emscripten_get_now());
+  }
   if (auto* q = static_cast<SDL3EventQueue*>(EventQueue::instance()))
     q->releaseAllInputsOnFocusLoss();
   if (auto* sys = static_cast<SDL3System*>(g_instance))
@@ -2174,9 +2263,10 @@ int main(const int argc, char* argv[])
   // second, less precise pressure value - see #263 (R5).
   SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, "0");
 
-#ifdef __EMSCRIPTEN__
-  // Fingers and styluses go through setup_touch_and_typing -> onTouchPointer.
+  // Fingers and styluses go through PointerGestureEngine on Emscripten and
+  // direct touchscreens on native SDL3.
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+#ifdef __EMSCRIPTEN__
   SDL_SetHint(SDL_HINT_PEN_MOUSE_EVENTS, "0");
 #endif
 

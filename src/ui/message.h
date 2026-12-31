@@ -9,6 +9,7 @@
 
 #include "gfx/point.h"
 #include "gfx/rect.h"
+#include "she/event.h"
 #include "ui/base.h"
 #include "ui/keys.h"
 #include "ui/message_type.h"
@@ -141,19 +142,28 @@ private:
 class TouchMessage : public Message
 {
 public:
-  TouchMessage(MessageType type, KeyModifiers modifiers, const gfx::Point& pos, double magnification)
+  using Phase = she::Event::TouchPhase;
+
+  TouchMessage(MessageType type, KeyModifiers modifiers, const gfx::Point& pos, double magnification,
+               PointerType pointerType = PointerType::Multitouch, Phase phase = Phase::Update)
     : Message(type, modifiers)
     , m_pos(pos)
     , m_magnification(magnification)
+    , m_pointerType(pointerType)
+    , m_phase(phase)
   {
   }
 
   const gfx::Point& position() const { return m_pos; }
   double magnification() const { return m_magnification; }
+  PointerType pointerType() const { return m_pointerType; }
+  Phase phase() const { return m_phase; }
 
 private:
-  gfx::Point m_pos; // Mouse position
+  gfx::Point m_pos; // Focal point in surface coordinates
   double m_magnification;
+  PointerType m_pointerType;
+  Phase m_phase;
 };
 
 class TimerMessage : public Message

@@ -3,7 +3,8 @@
 # Besprited | Copyright (C) 2026 Veritaware
 
 set(SHE_SOURCES
-  common/freetype_font.cpp)
+  common/freetype_font.cpp
+  pointer_gesture_engine.cpp)
 
 # Debug C/C++ flags
 if(CMAKE_BUILD_TYPE STREQUAL Debug)
